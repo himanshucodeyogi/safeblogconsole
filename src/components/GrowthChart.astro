@@ -1,0 +1,188 @@
+---
+import type { DailyPoint } from '../lib/analytics';
+
+interface Props {
+  series: DailyPoint[];
+  title?: string;
+  subtitle?: string;
+  chartId?: string;
+}
+
+const {
+  series,
+  title = 'Cumulative User Growth & Daily Signups',
+  subtitle = 'Hover to inspect total user base growth and daily new registrations',
+  chartId = 'growthChart_' + Math.random().toString(36).slice(2, 8),
+} = Astro.props;
+
+const width = 880;
+const height = 230;
+const padL = 42;
+const padR = 18;
+const padT = 18;
+const padB = 32;
+const plotW = width - padL - padR;
+const plotH = height - padT - padB;
+
+const maxCum = Math.max(5, ...series.map((p) => p.cumulativeUsers));
+const minCum = Math.max(0, Math.min(...series.map((p) => p.cumulativeUsers)) - 2);
+const spanCum = Math.max(1, maxCum - minCum);
+const maxSignups = Math.max(2, ...series.map((p) => p.signups));
+
+const stepX = series.length > 1 ? plotW / (series.length - 1) : plotW;
+const barW = Math.max(4, Math.min(18, stepX * 0.55));
+
+const pts = series.map((p, i) => ({
+  x: padL + i * stepX,
+  y: padT + plotH - ((p.cumulativeUsers - minCum) / spanCum) * plotH,
+}));
+
+function smoothPath(points: Array<{ x: number; y: number }>): string {
+  if (points.length === 0) return '';
+  if (points.length === 1) return `M ${points[0].x.toFixed(1)},${points[0].y.toFixed(1)}`;
+  let d = `M ${points[0].x.toFixed(1)},${points[0].y.toFixed(1)}`;
+  for (let i = 0; i < points.length - 1; i++) {
+    const p0 = points[i];
+    const p1 = points[i + 1];
+    const cx = ((p0.x + p1.x) / 2).toFixed(1);
+    d += ` C ${cx},${p0.y.toFixed(1)} ${cx},${p1.y.toFixed(1)} ${p1.x.toFixed(1)},${p1.y.toFixed(1)}`;
+  }
+  return d;
+}
+
+const areaPath =
+  pts.length > 0
+    ? `${smoothPath(pts)} L ${pts[pts.length - 1].x.toFixed(1)},${(padT + plotH).toFixed(1)} L ${pts[0].x.toFixed(1)},${(padT + plotH).toFixed(1)} Z`
+    : '';
+
+const labelStep = Math.max(1, Math.ceil(series.length / 8));
+---
+
+<div class="card" id={chartId}>
+  <div class="card-header">
+    <div>
+      <h2 class="card-title">{title}</h2>
+      <div class="card-desc">{subtitle}</div>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <span class="badge badge-amber"><span class="dot"></span> Total Users</span>
+      <span class="badge badge-violet"><span class="dot"></span> Daily Signups</span>
+    </div>
+  </div>
+
+  <div class="chart-stage" style="overflow-x:auto;">
+    <svg
+      viewBox={`0 0 ${width} ${height}`}
+      style="width:100%;min-width:560px;height:auto;display:block;"
+      role="img"
+      aria-label="Cumulative user growth chart"
+      data-growth-svg
+    >
+      <defs>
+        <linearGradient id={`${chartId}_grad`} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#f59e0b" stop-opacity="0.28" />
+          <stop offset="100%" stop-color="#f59e0b" stop-opacity="0.01" />
+        </linearGradient>
+      </defs>
+
+      {[0, 0.5, 1].map((r) => {
+        const y = padT + plotH - r * plotH;
+        const val = Math.round(minCum + spanCum * r);
+        return (
+          <g>
+            <line x1={padL} y1={y} x2={width - padR} y2={y} stroke="rgba(148,163,184,0.14)" stroke-dasharray="3 3" />
+            <text x={padL - 8} y={y + 4} text-anchor="end" fill="#64748b" font-size="10" font-family="monospace">
+              {val}
+            </text>
+          </g>
+        );
+      })}
+
+      {series.map((p, i) => {
+        const x = padL + i * stepX - barW / 2;
+        const h = (p.signups / maxSignups) * (plotH * 0.45);
+        return p.signups > 0 ? (
+          <rect
+            x={x}
+            y={padT + plotH - h}
+            width={barW}
+            height={Math.max(3, h)}
+            rx="2"
+            fill="rgba(167,139,250,0.45)"
+          />
+        ) : null;
+      })}
+
+      <path d={areaPath} fill={`url(#${chartId}_grad)`} />
+      <path d={smoothPath(pts)} fill="none" stroke="#f59e0b" stroke-width="2.6" />
+
+      {series.map((p, i) => {
+        const x = padL + i * stepX;
+        const showLabel = i % labelStep === 0 || i === series.length - 1;
+        return showLabel ? (
+          <text x={x} y={height - 8} text-anchor="middle" fill="#64748b" font-size="10">
+            {p.label}
+          </text>
+        ) : null;
+      })}
+
+      <g data-hover-group style="opacity:0;transition:opacity 0.1s ease;pointer-events:none;">
+        <line data-crosshair x1={padL} y1={padT} x2={padL} y2={padT + plotH} stroke="rgba(248,250,252,0.35)" stroke-dasharray="4 3" />
+        <circle data-halo r="10" fill="rgba(245,158,11,0.22)" />
+        <circle data-dot r="5.5" fill="#f59e0b" stroke="#090d16" stroke-width="2" />
+      </g>
+
+      <rect data-hit-area x={padL} y={padT} width={plotW} height={plotH} fill="transparent" style="cursor:crosshair;" />
+    </svg>
+  </div>
+</div>
+
+<script is:inline define:vars={{ chartId, series, padL, padT, plotW, plotH, minCum, spanCum, stepX }}>
+  (function () {
+    const root = document.getElementById(chartId);
+    if (!root || !series || series.length === 0) return;
+    const svg = root.querySelector('[data-growth-svg]');
+    const hit = root.querySelector('[data-hit-area]');
+    const hoverGroup = root.querySelector('[data-hover-group]');
+    const crosshair = root.querySelector('[data-crosshair]');
+    const dot = root.querySelector('[data-dot]');
+    const halo = root.querySelector('[data-halo]');
+
+    function handleMove(clientX, clientY) {
+      if (!svg) return;
+      const rect = svg.getBoundingClientRect();
+      const viewBoxW = svg.viewBox.baseVal.width;
+      const svgX = ((clientX - rect.left) / rect.width) * viewBoxW;
+      const relX = Math.max(0, Math.min(plotW, svgX - padL));
+      const idx = Math.max(0, Math.min(series.length - 1, series.length > 1 ? Math.round(relX / stepX) : 0));
+      const pt = series[idx];
+      const x = padL + idx * stepX;
+      const y = padT + plotH - ((pt.cumulativeUsers - minCum) / spanCum) * plotH;
+
+      if (hoverGroup) hoverGroup.style.opacity = '1';
+      if (crosshair) {
+        crosshair.setAttribute('x1', String(x));
+        crosshair.setAttribute('x2', String(x));
+      }
+      if (dot) {
+        dot.setAttribute('cx', String(x));
+        dot.setAttribute('cy', String(y));
+      }
+      if (halo) {
+        halo.setAttribute('cx', String(x));
+        halo.setAttribute('cy', String(y));
+      }
+
+      window.chartTooltip?.show(clientX, clientY, pt.date, 'User Growth', [
+        { label: 'Total Users', value: pt.cumulativeUsers, color: '#f59e0b' },
+        { label: 'New Signups', value: `+${pt.signups}`, color: '#a78bfa' },
+      ]);
+    }
+
+    hit?.addEventListener('mousemove', (e) => handleMove(e.clientX, e.clientY));
+    hit?.addEventListener('mouseleave', () => {
+      if (hoverGroup) hoverGroup.style.opacity = '0';
+      window.chartTooltip?.hide();
+    });
+  })();
+</script>

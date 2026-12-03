@@ -1,0 +1,237 @@
+---
+import ConsoleLayout from '../layouts/ConsoleLayout.astro';
+import StatCard from '../components/StatCard.astro';
+import ActivityChart from '../components/ActivityChart.astro';
+import GrowthChart from '../components/GrowthChart.astro';
+import HourlyChart from '../components/HourlyChart.astro';
+import DonutChart from '../components/DonutChart.astro';
+import { getAnalyticsSnapshot } from '../lib/analytics';
+
+const daysParam = Number(Astro.url.searchParams.get('days') || 30);
+const days = [7, 14, 30, 60].includes(daysParam) ? daysParam : 30;
+
+let dbError: string | null = null;
+let snapshot: Awaited<ReturnType<typeof getAnalyticsSnapshot>> | null = null;
+
+try {
+  snapshot = await getAnalyticsSnapshot(days);
+} catch (err) {
+  dbError = err instanceof Error ? err.message : 'Failed to load analytics';
+}
+
+const k = snapshot?.kpis;
+const reversedDaily = snapshot ? [...snapshot.dailySeries].reverse() : [];
+
+const moodSlices = (snapshot?.moodBreakdown || []).map((m) => ({
+  label: m.mood,
+  value: m.count,
+}));
+
+const visibilitySlices = k
+  ? [
+      { label: 'Public Stories', value: k.publicBlogs, color: '#10b981' },
+      { label: 'Private Entries', value: k.privateBlogs, color: '#a78bfa' },
+      { label: 'Drafts', value: k.draftBlogs, color: '#64748b' },
+    ]
+  : [];
+
+const msgTypeSlices = (snapshot?.messageTypeBreakdown || []).map((mt) => ({
+  label: mt.type.toUpperCase(),
+  value: mt.count,
+}));
+---
+
+<ConsoleLayout
+  title="Daily Active & Analytics"
+  subtitle={`Interactive DAU, WAU, MAU, user growth & ${days}-day engagement charts`}
+  activeNav="analytics"
+>
+  <div slot="actions" style="display:flex;gap:6px;">
+    {[7, 14, 30, 60].map((d) => (
+      <a
+        href={`/analytics?days=${d}`}
+        class={`btn btn-sm ${days === d ? 'btn-primary' : ''}`}
+      >
+        {d}d
+      </a>
+    ))}
+  </div>
+
+  {dbError && (
+    <div class="card" style="border-color:var(--rose);background:var(--rose-soft);">
+      <strong style="color:var(--rose);">Database Error:</strong> {dbError}
+    </div>
+  )}
+
+  {k && snapshot && (
+    <>
+      <section class="grid-kpi">
+        <StatCard
+          label="DAU (Today)"
+          value={k.dauToday}
+          badge={`${k.dauDeltaPct >= 0 ? '+' : ''}${k.dauDeltaPct}% vs yday`}
+          tone={k.dauDeltaPct >= 0 ? 'emerald' : 'amber'}
+          foot={`Yesterday: ${k.dauYesterday} active users`}
+        />
+        <StatCard
+          label="WAU (7 Days)"
+          value={k.wau}
+          badge={`${k.totalUsers > 0 ? Math.round((k.wau / k.totalUsers) * 100) : 0}% of users`}
+          tone="sky"
+          foot="Distinct users active in last 7d"
+        />
+        <StatCard
+          label="MAU (30 Days)"
+          value={k.mau}
+          badge={`${k.stickinessPct}% Stickiness`}
+          tone="violet"
+          foot="DAU / MAU engagement ratio"
+        />
+        <StatCard
+          label="Writing Streaks"
+          value={`${k.avgStreak}d avg`}
+          badge={`Max ${k.maxStreak}d`}
+          tone="amber"
+          foot={`${k.totalBlogs} blogs · ${k.totalBookmarks} bookmarks`}
+        />
+        <StatCard
+          label="Chat Delivery"
+          value={`${k.readRatePct}%`}
+          badge={`${k.readMessages}/${k.totalMessages} read`}
+          tone="emerald"
+          foot={`${k.editedMessages} edited · ${k.mediaMessages} media/files`}
+        />
+      </section>
+
+      <ActivityChart
+        series={snapshot.dailySeries}
+        title={`${days}-Day Daily Active Users & Volume`}
+        subtitle="Hover anywhere for exact daily counts · Click legend pills to isolate series"
+        chartId="analyticsActivityChart"
+      />
+
+      <section class="grid-2">
+        <GrowthChart
+          series={snapshot.dailySeries}
+          title={`Cumulative User Growth (${days}d)`}
+          subtitle="Hover to inspect total user base & daily signups"
+          chartId="analyticsGrowthChart"
+        />
+        <HourlyChart
+          hours={snapshot.hourlyActivity}
+          title="24-Hour Activity Distribution (UTC)"
+          subtitle="Hover any hour bar to inspect messages vs decoy blogs"
+          chartId="analyticsHourlyChart"
+        />
+      </section>
+
+      <section class="grid-3">
+        <DonutChart
+          title="Blog Moods"
+          subtitle="Hover slices to inspect mood share"
+          items={moodSlices}
+          centerLabel="Blogs"
+          chartId="analyticsMoodDonut"
+        />
+        <DonutChart
+          title="Blog Visibility"
+          subtitle="Public vs Private vs Drafts"
+          items={visibilitySlices}
+          centerLabel="Entries"
+          chartId="analyticsVisDonut"
+        />
+        <DonutChart
+          title="Message Types"
+          subtitle="Text, GIF, Image, Voice & Files"
+          items={msgTypeSlices}
+          centerLabel="Messages"
+          chartId="analyticsMsgDonut"
+        />
+      </section>
+
+      <section class="grid-2">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Daily Breakdown ({days} Days)</h2>
+              <div class="card-desc">Exact daily active users, signups, messages &amp; blogs</div>
+            </div>
+            <a href="/api/export?type=analytics&format=json" class="btn btn-sm">JSON</a>
+          </div>
+          <div class="table-wrap" style="max-height:380px;overflow-y:auto;">
+            <table>
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>DAU</th>
+                  <th>Signups</th>
+                  <th>Total Users</th>
+                  <th>Messages</th>
+                  <th>Blogs</th>
+                </tr>
+              </thead>
+              <tbody>
+                {reversedDaily.map((d) => (
+                  <tr>
+                    <td class="mono">{d.date}</td>
+                    <td><span class={`badge ${d.dau > 0 ? 'badge-emerald' : 'badge-muted'}`}>{d.dau}</span></td>
+                    <td class="mono">{d.signups}</td>
+                    <td class="mono">{d.cumulativeUsers}</td>
+                    <td class="mono">{d.messages}</td>
+                    <td class="mono">{d.blogs}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Active Users Leaderboard</h2>
+              <div class="card-desc">Click any @username to inspect credentials &amp; PINs</div>
+            </div>
+            <a href="/users" class="btn btn-sm">Manage Users →</a>
+          </div>
+          <div class="table-wrap" style="max-height:380px;overflow-y:auto;">
+            <table>
+              <thead>
+                <tr>
+                  <th>Username</th>
+                  <th>Auth</th>
+                  <th>Msgs</th>
+                  <th>Blogs</th>
+                  <th>Streak</th>
+                </tr>
+              </thead>
+              <tbody>
+                {snapshot.topUsers.map((u) => (
+                  <tr>
+                    <td>
+                      <div style="display:flex;align-items:center;gap:6px;">
+                        {u.isOnline && <span class="dot dot-pulse" style="color:var(--emerald);"></span>}
+                        <a
+                          href={`/users?q=${encodeURIComponent(u.username)}`}
+                          class="mono"
+                          style="font-weight:600;color:var(--sky);"
+                        >
+                          @{u.username}
+                        </a>
+                      </div>
+                      <div style="font-size:11px;color:var(--text-dim);">{u.email}</div>
+                    </td>
+                    <td><span class="badge badge-muted">{u.authMethod}</span></td>
+                    <td class="mono">{u.messagesCount}</td>
+                    <td class="mono">{u.blogsCount}</td>
+                    <td><span class="badge badge-amber">{u.streakCount}d</span></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </>
+  )}
+</ConsoleLayout>

@@ -1,0 +1,266 @@
+---
+import ConsoleLayout from '../layouts/ConsoleLayout.astro';
+import StatCard from '../components/StatCard.astro';
+import ActivityChart from '../components/ActivityChart.astro';
+import DonutChart from '../components/DonutChart.astro';
+import LatencyChart from '../components/LatencyChart.astro';
+import { getAnalyticsSnapshot } from '../lib/analytics';
+import { probeAllServers } from '../lib/servers';
+
+let analyticsError: string | null = null;
+let snapshot: Awaited<ReturnType<typeof getAnalyticsSnapshot>> | null = null;
+let serverProbe: Awaited<ReturnType<typeof probeAllServers>> | null = null;
+
+const [analyticsRes, serversRes] = await Promise.allSettled([
+  getAnalyticsSnapshot(14),
+  probeAllServers(),
+]);
+
+if (analyticsRes.status === 'fulfilled') {
+  snapshot = analyticsRes.value;
+} else {
+  analyticsError = analyticsRes.reason?.message || 'Failed to connect to MongoDB';
+}
+
+if (serversRes.status === 'fulfilled') {
+  serverProbe = serversRes.value;
+}
+
+function timeAgo(iso: string | null): string {
+  if (!iso) return 'Never';
+  const diff = Date.now() - new Date(iso).getTime();
+  if (diff < 60000) return 'Just now';
+  if (diff < 3600000) return `${Math.floor(diff / 60000)}m ago`;
+  if (diff < 86400000) return `${Math.floor(diff / 3600000)}h ago`;
+  return `${Math.floor(diff / 86400000)}d ago`;
+}
+
+const k = snapshot?.kpis;
+const sSum = serverProbe?.summary;
+const prodNodes = (serverProbe?.nodes || []).filter((n) => n.environment !== 'local');
+
+const moodSlices = (snapshot?.moodBreakdown || []).map((m) => ({
+  label: m.mood,
+  value: m.count,
+}));
+
+const authSlices = k
+  ? [
+      { label: 'Google + PIN', value: k.googleUsers, color: '#f59e0b' },
+      { label: 'Email + PIN', value: k.pinOnlyUsers, color: '#38bdf8' },
+    ]
+  : [];
+---
+
+<ConsoleLayout
+  title="Overview"
+  subtitle="Live SafeBlog telemetry, daily active users, and multi-Cloudflare server pool"
+  activeNav="overview"
+>
+  <section
+    class="card"
+    style="display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;background:linear-gradient(135deg, rgba(245,158,11,0.09), rgba(56,189,248,0.07));border-color:rgba(245,158,11,0.25);"
+  >
+    <div style="display:flex;align-items:center;gap:14px;">
+      <div class="brand-mark" style="width:48px;height:48px;border-radius:13px;">
+        <img src="/app-logo.png" alt="SafeBlog Logo" class="brand-logo-img" />
+      </div>
+      <div>
+        <div style="font-size:16px;font-weight:750;letter-spacing:-0.02em;">SafeBlog Command Center</div>
+        <div style="font-size:12px;color:var(--text-muted);">
+          Dual-interface stealth blog &amp; private chat telemetry · Hover any chart to inspect live metrics
+        </div>
+      </div>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <a href="/users" class="btn btn-sm btn-primary">Users &amp; Direct PINs</a>
+      <a href="/servers" class="btn btn-sm btn-sky">Servers Health</a>
+      <a href="/analytics" class="btn btn-sm">Full Analytics</a>
+    </div>
+  </section>
+
+  {analyticsError && (
+    <div class="card" style="border-color:var(--rose);background:var(--rose-soft);">
+      <strong style="color:var(--rose);">Database Error:</strong> {analyticsError}
+    </div>
+  )}
+
+  {k && (
+    <section class="grid-kpi">
+      <StatCard
+        label="Total Users"
+        value={k.totalUsers}
+        badge={`${k.googleUsers} Google · ${k.pinOnlyUsers} PIN`}
+        tone="amber"
+        foot={`${k.activeAccounts} active · ${k.fcmEnabledUsers} FCM push ready`}
+      />
+      <StatCard
+        label="Online Now"
+        value={k.onlineNow}
+        badge="Live 90s"
+        tone={k.onlineNow > 0 ? 'emerald' : 'muted'}
+        pulse={k.onlineNow > 0}
+        foot="Active presence heartbeat"
+      />
+      <StatCard
+        label="Daily Active (DAU)"
+        value={k.dauToday}
+        badge={`${k.dauDeltaPct >= 0 ? '+' : ''}${k.dauDeltaPct}% vs yday`}
+        tone={k.dauDeltaPct >= 0 ? 'emerald' : 'amber'}
+        foot={`WAU: ${k.wau} · MAU: ${k.mau} · Stickiness: ${k.stickinessPct}%`}
+      />
+      <StatCard
+        label="Servers Health"
+        value={sSum ? `${sSum.healthyProduction}/${sSum.totalProduction}` : '—'}
+        badge={sSum && sSum.downProduction === 0 ? 'All Online' : `${sSum?.downProduction || 0} Down`}
+        tone={sSum && sSum.downProduction === 0 ? 'emerald' : 'rose'}
+        foot={sSum ? `Avg latency ${sSum.avgLatencyMs}ms · ${sSum.localRunning} local` : 'Probing...'}
+      />
+      <StatCard
+        label="Decoy Blogs"
+        value={k.totalBlogs}
+        badge={`${k.publicBlogs} Public`}
+        tone="amber"
+        foot={`${k.privateBlogs} private · ${k.draftBlogs} drafts · ${k.totalLikes} likes`}
+      />
+      <StatCard
+        label="Private Messages"
+        value={k.totalMessages}
+        badge={`${k.readRatePct}% Read`}
+        tone="sky"
+        foot={`${k.totalChats} chats · ${k.selfDestructChats} self-destruct`}
+      />
+    </section>
+  )}
+
+  {snapshot && (
+    <ActivityChart
+      series={snapshot.dailySeries}
+      title="14-Day Activity Pulse"
+      subtitle="Hover across the chart for daily DAU, messages, blogs & signups · Click legend pills to toggle"
+      chartId="overviewActivityChart"
+    />
+  )}
+
+  {snapshot && (
+    <section class="grid-2">
+      <DonutChart
+        title="Blog Mood Distribution"
+        subtitle={`Hover slices to inspect ${snapshot.kpis.totalBlogs} decoy journal entries`}
+        items={moodSlices}
+        centerLabel="Total Blogs"
+        chartId="overviewMoodDonut"
+      />
+      <DonutChart
+        title="User Onboarding Split"
+        subtitle="Google OAuth + Dual PIN vs Email + Dual PIN accounts"
+        items={authSlices}
+        centerLabel="Total Users"
+        chartId="overviewAuthDonut"
+      />
+    </section>
+  )}
+
+  {prodNodes.length > 0 && (
+    <LatencyChart
+      nodes={prodNodes}
+      title={`Production Server Pool Latency (${prodNodes.length} Cloudflare Workers)`}
+      subtitle="Hover any server bar to inspect response time, MongoDB status & API version"
+      chartId="overviewLatencyChart"
+    />
+  )}
+
+  {snapshot && (
+    <section class="grid-2">
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Recently Active Users</h2>
+            <div class="card-desc">Click any @username to inspect credentials &amp; PINs</div>
+          </div>
+          <a href="/users" class="btn btn-sm">All Users &amp; PINs →</a>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>User</th>
+                <th>Status</th>
+                <th>Activity</th>
+                <th>Streak</th>
+              </tr>
+            </thead>
+            <tbody>
+              {snapshot.topUsers.slice(0, 8).map((u) => (
+                <tr>
+                  <td>
+                    <div style="font-weight:600;">{u.displayName}</div>
+                    <a
+                      href={`/users?q=${encodeURIComponent(u.username)}`}
+                      class="mono"
+                      style="font-size:11px;color:var(--sky);"
+                    >
+                      @{u.username}
+                    </a>
+                  </td>
+                  <td>
+                    {u.isOnline ? (
+                      <span class="badge badge-emerald"><span class="dot dot-pulse"></span> Online</span>
+                    ) : (
+                      <span class="badge badge-muted">{timeAgo(u.lastActiveDate)}</span>
+                    )}
+                  </td>
+                  <td style="font-size:12px;color:var(--text-muted);">
+                    {u.messagesCount} msgs · {u.blogsCount} blogs
+                  </td>
+                  <td>
+                    <span class="badge badge-amber">{u.streakCount}d</span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Recent Signups</h2>
+            <div class="card-desc">Latest registered SafeBlog accounts</div>
+          </div>
+          <a href="/users?sort=newest" class="btn btn-sm">View Newest →</a>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Username</th>
+                <th>Auth</th>
+                <th>Joined</th>
+              </tr>
+            </thead>
+            <tbody>
+              {snapshot.recentSignups.map((u) => (
+                <tr>
+                  <td>
+                    <a
+                      href={`/users?q=${encodeURIComponent(u.username)}`}
+                      class="mono"
+                      style="font-weight:650;color:var(--sky);"
+                    >
+                      @{u.username}
+                    </a>
+                    <div style="font-size:11px;color:var(--text-dim);">{u.email}</div>
+                  </td>
+                  <td><span class="badge badge-muted">{u.authMethod}</span></td>
+                  <td><span class="badge badge-muted">{timeAgo(u.createdAt)}</span></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  )}
+</ConsoleLayout>

@@ -1,0 +1,95 @@
+---
+import '../styles/console.css';
+import { getConsolePassword, isCloudflareRuntime } from '../lib/env';
+
+const { isDefault } = getConsolePassword();
+const showDevHint = isDefault && !isCloudflareRuntime() && process.env.NODE_ENV !== 'production';
+---
+
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Unlock · SafeBlog Console</title>
+    <link rel="icon" type="image/png" href="/app-logo.png" />
+  </head>
+  <body style="min-height:100vh;display:grid;place-items:center;padding:20px;background:radial-gradient(circle at 20% 20%, rgba(245,158,11,0.14), transparent 45%), radial-gradient(circle at 80% 80%, rgba(56,189,248,0.12), transparent 45%), var(--bg);">
+    <div class="card" style="width:100%;max-width:420px;padding:28px;">
+      <div style="display:flex;align-items:center;gap:14px;margin-bottom:20px;">
+        <div class="brand-mark" style="width:54px;height:54px;border-radius:14px;">
+          <img src="/app-logo.png" alt="SafeBlog Logo" class="brand-logo-img" />
+        </div>
+        <div>
+          <h1 style="margin:0;font-size:20px;font-weight:750;letter-spacing:-0.02em;">SafeBlog Console</h1>
+          <div style="font-size:12px;color:var(--text-muted);">Analytics, Users &amp; Server Pool Gatekeeper</div>
+        </div>
+      </div>
+
+      <form id="loginForm" class="form-grid">
+        <div>
+          <label class="field-label" for="passwordInput">Console Passcode</label>
+          <input
+            id="passwordInput"
+            type="password"
+            class="input"
+            placeholder="Enter console passcode"
+            autocomplete="current-password"
+            required
+            autofocus
+          />
+        </div>
+
+        <div id="errorBox" style="display:none;padding:10px 12px;border-radius:9px;background:var(--rose-soft);color:var(--rose);font-size:12px;font-weight:600;"></div>
+
+        <button type="submit" class="btn btn-primary" id="submitBtn" style="width:100%;padding:10px 14px;">
+          Unlock Console
+        </button>
+      </form>
+
+      {showDevHint && (
+        <div style="margin-top:16px;padding:11px 12px;border-radius:10px;background:var(--amber-soft);border:1px solid rgba(245,158,11,0.25);font-size:12px;color:var(--text-muted);">
+          <strong style="color:var(--amber);">Local Dev Mode:</strong> Default passcode is
+          <code class="mono" style="color:var(--text);font-weight:700;">safeblog2026</code>.
+          Set <code class="mono">CONSOLE_ADMIN_PASSWORD</code> in <code class="mono">.env</code> or <code class="mono">console/.env</code> to customize.
+        </div>
+      )}
+    </div>
+
+    <script is:inline>
+      const form = document.getElementById('loginForm');
+      const input = document.getElementById('passwordInput');
+      const errBox = document.getElementById('errorBox');
+      const btn = document.getElementById('submitBtn');
+
+      form?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        errBox.style.display = 'none';
+        btn.disabled = true;
+        btn.textContent = 'Verifying...';
+
+        try {
+          const res = await fetch('/api/auth/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ password: input.value }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            errBox.textContent = data.error || 'Authentication failed';
+            errBox.style.display = 'block';
+            btn.disabled = false;
+            btn.textContent = 'Unlock Console';
+            return;
+          }
+          window.location.href = '/';
+        } catch (err) {
+          errBox.textContent = 'Network error while unlocking console';
+          errBox.style.display = 'block';
+          btn.disabled = false;
+          btn.textContent = 'Unlock Console';
+        }
+      });
+    </script>
+  </body>
+</html>

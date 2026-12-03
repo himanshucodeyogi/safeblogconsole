@@ -1,0 +1,289 @@
+---
+import ConsoleLayout from '../layouts/ConsoleLayout.astro';
+import { connectDb, DecoyBlog, PrivateChat, Message } from '../lib/db';
+
+let dbError: string | null = null;
+let blogRows: Array<{
+  id: string;
+  title: string;
+  snippet: string;
+  mood: string;
+  isPublic: boolean;
+  isDraft: boolean;
+  likesCount: number;
+  bookmarksCount: number;
+  readTimeMinutes: number;
+  authorUsername: string;
+  createdAt: string;
+}> = [];
+let chatRows: Array<{
+  id: string;
+  participantsLabel: string;
+  messagesCount: number;
+  unreadTotal: number;
+  selfDestructTimer: number;
+  archivedCount: number;
+  mutedCount: number;
+  lastMessageAt: string;
+}> = [];
+
+try {
+  await connectDb();
+
+  const [blogs, chats, msgCounts] = await Promise.all([
+    DecoyBlog.find({})
+      .populate('userId', 'username displayName')
+      .sort({ createdAt: -1 })
+      .limit(100)
+      .lean(),
+    PrivateChat.find({})
+      .populate('participants', 'username displayName')
+      .sort({ lastMessageAt: -1 })
+      .limit(100)
+      .lean(),
+    Message.aggregate([{ $group: { _id: '$chatId', count: { $sum: 1 } } }]),
+  ]);
+
+  const msgCountMap = new Map(msgCounts.map((r) => [String(r._id), Number(r.count || 0)]));
+
+  blogRows = blogs.map((b) => {
+    const author = b.userId as unknown as { username?: string; displayName?: string } | null;
+    return {
+      id: b._id.toString(),
+      title: b.title,
+      snippet: (b.content || '').slice(0, 140),
+      mood: b.mood || 'Reflective',
+      isPublic: Boolean(b.isPublic),
+      isDraft: Boolean(b.isDraft),
+      likesCount: b.likesCount || 0,
+      bookmarksCount: Array.isArray(b.bookmarks) ? b.bookmarks.length : 0,
+      readTimeMinutes: b.readTimeMinutes || 1,
+      authorUsername: author?.username || 'unknown',
+      createdAt: b.createdAt ? new Date(b.createdAt).toISOString() : '',
+    };
+  });
+
+  chatRows = chats.map((c) => {
+    const parts = (c.participants as unknown as Array<{ username?: string; displayName?: string }>) || [];
+    const names = parts.map((p) => '@' + (p?.username || 'unknown')).join(' ↔ ');
+    let unreadTotal = 0;
+    if (c.unreadCounts) {
+      const entries =
+        c.unreadCounts instanceof Map
+          ? Array.from(c.unreadCounts.values())
+          : Object.values(c.unreadCounts as Record<string, number>);
+      unreadTotal = entries.reduce((acc, v) => acc + (Number(v) || 0), 0);
+    }
+    return {
+      id: c._id.toString(),
+      participantsLabel: names || 'Unknown participants',
+      messagesCount: msgCountMap.get(c._id.toString()) || 0,
+      unreadTotal,
+      selfDestructTimer: c.selfDestructTimer || 0,
+      archivedCount: Array.isArray(c.archivedBy) ? c.archivedBy.length : 0,
+      mutedCount: Array.isArray(c.mutedBy) ? c.mutedBy.length : 0,
+      lastMessageAt: c.lastMessageAt ? new Date(c.lastMessageAt).toISOString() : '',
+    };
+  });
+} catch (err) {
+  dbError = err instanceof Error ? err.message : 'Failed to load content';
+}
+---
+
+<ConsoleLayout
+  title="Blogs & Chats"
+  subtitle="Decoy blog entries moderation & private chat metadata monitor"
+  activeNav="content"
+>
+  {dbError && (
+    <div class="card" style="border-color:var(--rose);background:var(--rose-soft);">
+      <strong style="color:var(--rose);">Database Error:</strong> {dbError}
+    </div>
+  )}
+  <section class="card">
+    <div class="card-header">
+      <div>
+        <h2 class="card-title">Decoy Blog Entries ({blogRows.length})</h2>
+        <div class="card-desc">Public stories, private journal entries, and drafts</div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <select id="blogVisFilter" class="select" style="width:auto;padding:6px 10px;font-size:12px;">
+          <option value="all">All Visibility</option>
+          <option value="public">Public Only</option>
+          <option value="private">Private Only</option>
+          <option value="draft">Drafts Only</option>
+        </select>
+        <select id="blogMoodFilter" class="select" style="width:auto;padding:6px 10px;font-size:12px;">
+          <option value="all">All Moods</option>
+          <option value="Happy">Happy</option>
+          <option value="Reflective">Reflective</option>
+          <option value="Motivated">Motivated</option>
+          <option value="Funny">Funny</option>
+          <option value="Calm">Calm</option>
+          <option value="Grateful">Grateful</option>
+          <option value="Anxious">Anxious</option>
+          <option value="Sad">Sad</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="table-wrap" style="max-height:440px;overflow-y:auto;">
+      <table>
+        <thead>
+          <tr>
+            <th>Title &amp; Snippet</th>
+            <th>Author</th>
+            <th>Mood</th>
+            <th>Visibility</th>
+            <th>Engagement</th>
+            <th>Created</th>
+            <th>Action</th>
+          </tr>
+        </thead>
+        <tbody id="blogsTableBody">
+          {blogRows.map((b) => {
+            const vis = b.isDraft ? 'draft' : b.isPublic ? 'public' : 'private';
+            return (
+              <tr data-vis={vis} data-mood={b.mood} data-blog-id={b.id}>
+                <td style="max-width:340px;">
+                  <div style="font-weight:650;">{b.title}</div>
+                  <div style="font-size:11px;color:var(--text-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+                    {b.snippet}
+                  </div>
+                </td>
+                <td class="mono" style="color:var(--sky);">@{b.authorUsername}</td>
+                <td><span class="badge badge-amber">{b.mood}</span></td>
+                <td>
+                  <span class={`badge ${vis === 'public' ? 'badge-emerald' : vis === 'draft' ? 'badge-muted' : 'badge-violet'}`}>
+                    {vis.toUpperCase()}
+                  </span>
+                </td>
+                <td style="font-size:12px;color:var(--text-muted);">
+                  {b.likesCount} likes · {b.bookmarksCount} saved · {b.readTimeMinutes}m
+                </td>
+                <td class="mono" style="font-size:11px;color:var(--text-dim);">
+                  {b.createdAt ? b.createdAt.slice(0, 10) : '—'}
+                </td>
+                <td>
+                  <button
+                    type="button"
+                    class="btn btn-sm btn-danger delete-blog-btn"
+                    data-id={b.id}
+                    data-title={b.title}
+                  >
+                    Delete
+                  </button>
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-header">
+      <div>
+        <h2 class="card-title">Private Chats Metadata ({chatRows.length})</h2>
+        <div class="card-desc">Conversation pairs, message volume, self-destruct timers &amp; test cleanup (message bodies stay private)</div>
+      </div>
+    </div>
+
+    <div class="table-wrap" style="max-height:420px;overflow-y:auto;">
+      <table>
+        <thead>
+          <tr>
+            <th>Participants</th>
+            <th>Messages</th>
+            <th>Unread</th>
+            <th>Self-Destruct</th>
+            <th>Flags</th>
+            <th>Last Activity</th>
+            <th>Action</th>
+          </tr>
+        </thead>
+        <tbody>
+          {chatRows.map((c) => (
+            <tr data-chat-id={c.id}>
+              <td class="mono" style="font-weight:600;">{c.participantsLabel}</td>
+              <td class="mono">{c.messagesCount}</td>
+              <td>
+                <span class={`badge ${c.unreadTotal > 0 ? 'badge-sky' : 'badge-muted'}`}>
+                  {c.unreadTotal}
+                </span>
+              </td>
+              <td>
+                <span class={`badge ${c.selfDestructTimer > 0 ? 'badge-amber' : 'badge-muted'}`}>
+                  {c.selfDestructTimer > 0 ? `${c.selfDestructTimer}s` : 'Off'}
+                </span>
+              </td>
+              <td style="font-size:11px;color:var(--text-dim);">
+                {c.archivedCount} archived · {c.mutedCount} muted
+              </td>
+              <td class="mono" style="font-size:11px;color:var(--text-dim);">
+                {c.lastMessageAt ? c.lastMessageAt.slice(0, 16).replace('T', ' ') : '—'}
+              </td>
+              <td>
+                <button
+                  type="button"
+                  class="btn btn-sm btn-danger delete-chat-btn"
+                  data-id={c.id}
+                >
+                  Delete Chat
+                </button>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <script is:inline>
+    const visFilter = document.getElementById('blogVisFilter');
+    const moodFilter = document.getElementById('blogMoodFilter');
+
+    function applyBlogFilters() {
+      const v = visFilter?.value || 'all';
+      const m = moodFilter?.value || 'all';
+      document.querySelectorAll('#blogsTableBody tr').forEach((tr) => {
+        const okVis = v === 'all' || tr.getAttribute('data-vis') === v;
+        const okMood = m === 'all' || tr.getAttribute('data-mood') === m;
+        tr.style.display = okVis && okMood ? '' : 'none';
+      });
+    }
+
+    visFilter?.addEventListener('change', applyBlogFilters);
+    moodFilter?.addEventListener('change', applyBlogFilters);
+
+    document.querySelectorAll('.delete-blog-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const id = btn.getAttribute('data-id');
+        const title = btn.getAttribute('data-title');
+        if (!confirm(`Delete blog "${title}"?`)) return;
+        const res = await fetch('/api/blogs/' + encodeURIComponent(id), { method: 'DELETE' });
+        if (res.ok) {
+          btn.closest('tr')?.remove();
+          window.showToast('Blog entry deleted', 'ok');
+        } else {
+          window.showToast('Failed to delete blog', 'err');
+        }
+      });
+    });
+
+    document.querySelectorAll('.delete-chat-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const id = btn.getAttribute('data-id');
+        if (!confirm('Delete this conversation and all its messages permanently?')) return;
+        const res = await fetch('/api/chats/' + encodeURIComponent(id), { method: 'DELETE' });
+        if (res.ok) {
+          btn.closest('tr')?.remove();
+          window.showToast('Conversation deleted', 'ok');
+        } else {
+          window.showToast('Failed to delete conversation', 'err');
+        }
+      });
+    });
+  </script>
+</ConsoleLayout>

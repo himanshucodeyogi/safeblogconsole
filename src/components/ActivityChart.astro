@@ -1,0 +1,296 @@
+---
+import type { DailyPoint } from '../lib/analytics';
+
+interface Props {
+  series: DailyPoint[];
+  title?: string;
+  subtitle?: string;
+  chartId?: string;
+}
+
+const {
+  series,
+  title = 'Daily Active Users & Activity',
+  subtitle = 'Hover anywhere on the chart to inspect daily metrics · Click legend pills to toggle series',
+  chartId = 'activityChart_' + Math.random().toString(36).slice(2, 8),
+} = Astro.props;
+
+const width = 880;
+const height = 270;
+const padL = 42;
+const padR = 18;
+const padT = 20;
+const padB = 36;
+const plotW = width - padL - padR;
+const plotH = height - padT - padB;
+
+const maxVal = Math.max(
+  4,
+  ...series.map((p) => Math.max(p.dau, p.messages, p.blogs, p.signups))
+);
+
+const stepX = series.length > 1 ? plotW / (series.length - 1) : plotW;
+
+function getCoords(key: 'dau' | 'messages' | 'blogs' | 'signups') {
+  return series.map((p, i) => ({
+    x: padL + i * stepX,
+    y: padT + plotH - (p[key] / maxVal) * plotH,
+    val: p[key],
+  }));
+}
+
+function smoothPath(pts: Array<{ x: number; y: number }>): string {
+  if (pts.length === 0) return '';
+  if (pts.length === 1) return `M ${pts[0].x.toFixed(1)},${pts[0].y.toFixed(1)}`;
+  let d = `M ${pts[0].x.toFixed(1)},${pts[0].y.toFixed(1)}`;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = pts[i];
+    const p1 = pts[i + 1];
+    const cx = ((p0.x + p1.x) / 2).toFixed(1);
+    d += ` C ${cx},${p0.y.toFixed(1)} ${cx},${p1.y.toFixed(1)} ${p1.x.toFixed(1)},${p1.y.toFixed(1)}`;
+  }
+  return d;
+}
+
+function smoothArea(pts: Array<{ x: number; y: number }>): string {
+  if (pts.length === 0) return '';
+  const line = smoothPath(pts);
+  const lastX = pts[pts.length - 1].x.toFixed(1);
+  const firstX = pts[0].x.toFixed(1);
+  const baseY = (padT + plotH).toFixed(1);
+  return `${line} L ${lastX},${baseY} L ${firstX},${baseY} Z`;
+}
+
+const dauPts = getCoords('dau');
+const msgPts = getCoords('messages');
+const blogPts = getCoords('blogs');
+const signupPts = getCoords('signups');
+
+const yTicks = [0, 0.25, 0.5, 0.75, 1].map((r) => ({
+  val: Math.round(maxVal * r),
+  y: padT + plotH - r * plotH,
+}));
+
+const labelStep = Math.max(1, Math.ceil(series.length / 8));
+---
+
+<div class="card" id={chartId}>
+  <div class="card-header">
+    <div>
+      <h2 class="card-title">{title}</h2>
+      <div class="card-desc">{subtitle}</div>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <button type="button" class="legend-toggle" data-series="dau" style="color:var(--emerald);">
+        <span class="dot"></span> DAU
+      </button>
+      <button type="button" class="legend-toggle" data-series="messages" style="color:var(--sky);">
+        <span class="dot"></span> Messages
+      </button>
+      <button type="button" class="legend-toggle" data-series="blogs" style="color:var(--amber);">
+        <span class="dot"></span> Blogs
+      </button>
+      <button type="button" class="legend-toggle" data-series="signups" style="color:var(--violet);">
+        <span class="dot"></span> Signups
+      </button>
+    </div>
+  </div>
+
+  <div class="chart-stage" style="overflow-x:auto;">
+    <svg
+      viewBox={`0 0 ${width} ${height}`}
+      style="width:100%;min-width:560px;height:auto;display:block;"
+      role="img"
+      aria-label="Interactive daily activity chart"
+      data-chart-svg
+    >
+      <defs>
+        <linearGradient id={`${chartId}_dauGrad`} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#10b981" stop-opacity="0.32" />
+          <stop offset="100%" stop-color="#10b981" stop-opacity="0.01" />
+        </linearGradient>
+        <linearGradient id={`${chartId}_msgGrad`} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.2" />
+          <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.0" />
+        </linearGradient>
+      </defs>
+
+      {yTicks.map((t) => (
+        <g>
+          <line
+            x1={padL}
+            y1={t.y}
+            x2={width - padR}
+            y2={t.y}
+            stroke="rgba(148,163,184,0.14)"
+            stroke-dasharray="3 3"
+          />
+          <text
+            x={padL - 8}
+            y={t.y + 4}
+            text-anchor="end"
+            fill="#64748b"
+            font-size="10"
+            font-family="monospace"
+          >
+            {t.val}
+          </text>
+        </g>
+      ))}
+
+      <g data-layer="messages">
+        <path d={smoothArea(msgPts)} fill={`url(#${chartId}_msgGrad)`} />
+        <path d={smoothPath(msgPts)} fill="none" stroke="#38bdf8" stroke-width="2.2" />
+      </g>
+
+      <g data-layer="blogs">
+        <path d={smoothPath(blogPts)} fill="none" stroke="#f59e0b" stroke-width="2.1" />
+      </g>
+
+      <g data-layer="signups">
+        <path
+          d={smoothPath(signupPts)}
+          fill="none"
+          stroke="#a78bfa"
+          stroke-width="1.9"
+          stroke-dasharray="5 3"
+        />
+      </g>
+
+      <g data-layer="dau">
+        <path d={smoothArea(dauPts)} fill={`url(#${chartId}_dauGrad)`} />
+        <path d={smoothPath(dauPts)} fill="none" stroke="#10b981" stroke-width="2.8" />
+      </g>
+
+      {series.map((p, i) => {
+        const x = padL + i * stepX;
+        const showLabel = i % labelStep === 0 || i === series.length - 1;
+        return showLabel ? (
+          <text x={x} y={height - 10} text-anchor="middle" fill="#64748b" font-size="10">
+            {p.label}
+          </text>
+        ) : null;
+      })}
+
+      <!-- Hover Crosshair & Active Dots -->
+      <g data-hover-group style="opacity:0;transition:opacity 0.1s ease;pointer-events:none;">
+        <line
+          data-crosshair
+          x1={padL}
+          y1={padT}
+          x2={padL}
+          y2={padT + plotH}
+          stroke="rgba(248,250,252,0.35)"
+          stroke-width="1.2"
+          stroke-dasharray="4 3"
+        />
+        <circle data-dot="signups" r="5" fill="#a78bfa" stroke="#090d16" stroke-width="2" />
+        <circle data-dot="blogs" r="5" fill="#f59e0b" stroke="#090d16" stroke-width="2" />
+        <circle data-dot="messages" r="5.5" fill="#38bdf8" stroke="#090d16" stroke-width="2" />
+        <circle data-dot="dau-halo" r="10" fill="rgba(16,185,129,0.22)" />
+        <circle data-dot="dau" r="6" fill="#10b981" stroke="#090d16" stroke-width="2" />
+      </g>
+
+      <!-- Interactive Hit Area -->
+      <rect
+        data-hit-area
+        x={padL}
+        y={padT}
+        width={plotW}
+        height={plotH}
+        fill="transparent"
+        style="cursor:crosshair;"
+      />
+    </svg>
+  </div>
+</div>
+
+<script is:inline define:vars={{ chartId, series, padL, padT, plotW, plotH, maxVal, stepX }}>
+  (function () {
+    const root = document.getElementById(chartId);
+    if (!root || !series || series.length === 0) return;
+
+    const svg = root.querySelector('[data-chart-svg]');
+    const hit = root.querySelector('[data-hit-area]');
+    const hoverGroup = root.querySelector('[data-hover-group]');
+    const crosshair = root.querySelector('[data-crosshair]');
+    const dotDau = root.querySelector('[data-dot="dau"]');
+    const dotDauHalo = root.querySelector('[data-dot="dau-halo"]');
+    const dotMsg = root.querySelector('[data-dot="messages"]');
+    const dotBlog = root.querySelector('[data-dot="blogs"]');
+    const dotSignup = root.querySelector('[data-dot="signups"]');
+
+    const visible = { dau: true, messages: true, blogs: true, signups: true };
+
+    root.querySelectorAll('.legend-toggle').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const key = btn.getAttribute('data-series');
+        if (!key) return;
+        visible[key] = !visible[key];
+        btn.classList.toggle('off', !visible[key]);
+        const layer = root.querySelector(`[data-layer="${key}"]`);
+        if (layer) layer.style.opacity = visible[key] ? '1' : '0.08';
+      });
+    });
+
+    function yFor(val) {
+      return padT + plotH - (val / maxVal) * plotH;
+    }
+
+    function handleMove(clientX, clientY) {
+      if (!svg || !hit) return;
+      const rect = svg.getBoundingClientRect();
+      const viewBoxW = svg.viewBox.baseVal.width;
+      const svgX = ((clientX - rect.left) / rect.width) * viewBoxW;
+      const relX = Math.max(0, Math.min(plotW, svgX - padL));
+      const idx = series.length > 1 ? Math.round(relX / stepX) : 0;
+      const clampedIdx = Math.max(0, Math.min(series.length - 1, idx));
+      const pt = series[clampedIdx];
+      const x = padL + clampedIdx * stepX;
+
+      if (hoverGroup) hoverGroup.style.opacity = '1';
+      if (crosshair) {
+        crosshair.setAttribute('x1', String(x));
+        crosshair.setAttribute('x2', String(x));
+      }
+
+      const setDot = (el, key, val) => {
+        if (!el) return;
+        el.style.display = visible[key] ? '' : 'none';
+        el.setAttribute('cx', String(x));
+        el.setAttribute('cy', String(yFor(val)));
+      };
+
+      setDot(dotDau, 'dau', pt.dau);
+      if (dotDauHalo) {
+        dotDauHalo.style.display = visible.dau ? '' : 'none';
+        dotDauHalo.setAttribute('cx', String(x));
+        dotDauHalo.setAttribute('cy', String(yFor(pt.dau)));
+      }
+      setDot(dotMsg, 'messages', pt.messages);
+      setDot(dotBlog, 'blogs', pt.blogs);
+      setDot(dotSignup, 'signups', pt.signups);
+
+      const prev = clampedIdx > 0 ? series[clampedIdx - 1] : null;
+      const delta = prev ? pt.dau - prev.dau : 0;
+      const deltaStr = prev ? (delta >= 0 ? `+${delta} vs prev` : `${delta} vs prev`) : '';
+
+      const rows = [];
+      if (visible.dau) rows.push({ label: 'Daily Active (DAU)', value: pt.dau, color: '#10b981' });
+      if (visible.messages) rows.push({ label: 'Messages Sent', value: pt.messages, color: '#38bdf8' });
+      if (visible.blogs) rows.push({ label: 'Decoy Blogs', value: pt.blogs, color: '#f59e0b' });
+      if (visible.signups) rows.push({ label: 'New Signups', value: pt.signups, color: '#a78bfa' });
+
+      window.chartTooltip?.show(clientX, clientY, pt.date, deltaStr, rows);
+    }
+
+    hit?.addEventListener('mousemove', (e) => handleMove(e.clientX, e.clientY));
+    hit?.addEventListener('touchmove', (e) => {
+      if (e.touches[0]) handleMove(e.touches[0].clientX, e.touches[0].clientY);
+    }, { passive: true });
+    hit?.addEventListener('mouseleave', () => {
+      if (hoverGroup) hoverGroup.style.opacity = '0';
+      window.chartTooltip?.hide();
+    });
+  })();
+</script>

@@ -1,0 +1,180 @@
+---
+import ConsoleLayout from '../layouts/ConsoleLayout.astro';
+import {
+  connectDb,
+  User,
+  DecoyBlog,
+  PrivateChat,
+  Message,
+  ConsoleAuditLog,
+  ConsoleServerNode,
+} from '../lib/db';
+import { getEnvDiagnostics } from '../lib/env';
+
+const envDiag = getEnvDiagnostics();
+
+let dbError: string | null = null;
+let usersCount = 0;
+let blogsCount = 0;
+let chatsCount = 0;
+let messagesCount = 0;
+let auditCount = 0;
+let customNodesCount = 0;
+let logs: Array<{
+  action: string;
+  targetId?: string;
+  targetLabel?: string;
+  details?: string;
+  ip?: string;
+  createdAt: Date;
+}> = [];
+
+try {
+  await connectDb();
+  [usersCount, blogsCount, chatsCount, messagesCount, auditCount, customNodesCount, logs] =
+    await Promise.all([
+      User.countDocuments(),
+      DecoyBlog.countDocuments(),
+      PrivateChat.countDocuments(),
+      Message.countDocuments(),
+      ConsoleAuditLog.countDocuments(),
+      ConsoleServerNode.countDocuments(),
+      ConsoleAuditLog.find({}).sort({ createdAt: -1 }).limit(60).lean(),
+    ]);
+} catch (err) {
+  dbError = err instanceof Error ? err.message : 'Failed to connect to MongoDB';
+}
+
+const collections = [
+  { name: 'users', count: usersCount, desc: 'User accounts, Dual-PIN hashes, streaks & FCM tokens' },
+  { name: 'decoyblogs', count: blogsCount, desc: 'Decoy journal entries, moods, likes & bookmarks' },
+  { name: 'privatechats', count: chatsCount, desc: '1-on-1 secret chat metadata & overrides' },
+  { name: 'messages', count: messagesCount, desc: 'Encrypted/text/media messages & read receipts' },
+  { name: 'console_audit_logs', count: auditCount, desc: 'Admin console actions & login events' },
+  { name: 'console_server_nodes', count: customNodesCount, desc: 'Custom monitored backend URLs' },
+];
+
+const envChecks = [
+  { key: 'MONGODB_URI', ok: envDiag.mongodbConfigured, note: 'Primary MongoDB Atlas / local connection' },
+  { key: 'JWT_SECRET', ok: envDiag.jwtSecretConfigured, note: 'Signs app JWTs & console session cookies' },
+  { key: 'GOOGLE_CLIENT_ID', ok: envDiag.googleClientIdConfigured, note: 'Google OAuth 2.0 verification' },
+  { key: 'GIPHY_API_KEY', ok: envDiag.giphyConfigured, note: 'GIF search proxy in secret chat' },
+  { key: 'CONSOLE_ADMIN_PASSWORD', ok: envDiag.consolePasswordConfigured, note: 'Custom console passcode (vs local dev default)' },
+];
+---
+
+<ConsoleLayout
+  title="Audit & System"
+  subtitle="Console audit trail, MongoDB collection health & environment readiness"
+  activeNav="audit"
+>
+  {dbError && (
+    <div class="card" style="border-color:var(--rose);background:var(--rose-soft);">
+      <strong style="color:var(--rose);">Database Error:</strong> {dbError}
+    </div>
+  )}
+  <section class="grid-2">
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Environment Readiness</h2>
+          <div class="card-desc">Configuration status (secret values are never exposed)</div>
+        </div>
+        <span class="badge badge-muted mono">{envDiag.nodeEnv}</span>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:10px;">
+        {envChecks.map((item) => (
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 12px;border-radius:9px;background:var(--bg-input);border:1px solid var(--border);">
+            <div>
+              <div class="mono" style="font-size:12px;font-weight:700;">{item.key}</div>
+              <div style="font-size:11px;color:var(--text-dim);">{item.note}</div>
+            </div>
+            <span class={`badge ${item.ok ? 'badge-emerald' : 'badge-amber'}`}>
+              {item.ok ? 'Configured' : 'Default / Missing'}
+            </span>
+          </div>
+        ))}
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">MongoDB Collections</h2>
+          <div class="card-desc">Live document counts across SafeBlog &amp; Console collections</div>
+        </div>
+        <span class="badge badge-emerald"><span class="dot dot-pulse"></span> Connected</span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Collection</th>
+              <th>Documents</th>
+              <th>Purpose</th>
+            </tr>
+          </thead>
+          <tbody>
+            {collections.map((c) => (
+              <tr>
+                <td class="mono" style="font-weight:650;">{c.name}</td>
+                <td><span class="badge badge-sky mono">{c.count}</span></td>
+                <td style="font-size:12px;color:var(--text-muted);">{c.desc}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-header">
+      <div>
+        <h2 class="card-title">Console Audit Log (Latest {logs.length})</h2>
+        <div class="card-desc">Tracks logins, PIN resets, user edits/deletions, and server node changes</div>
+      </div>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Timestamp</th>
+            <th>Action</th>
+            <th>Target</th>
+            <th>Details</th>
+            <th>IP</th>
+          </tr>
+        </thead>
+        <tbody>
+          {logs.length === 0 ? (
+            <tr>
+              <td colspan="5" style="text-align:center;padding:24px;color:var(--text-dim);">
+                No audit events recorded yet.
+              </td>
+            </tr>
+          ) : (
+            logs.map((log) => {
+              const tone = log.action.includes('FAILED') || log.action.includes('DELETED')
+                ? 'rose'
+                : log.action.includes('RESET') || log.action.includes('CREATED')
+                  ? 'amber'
+                  : 'sky';
+              return (
+                <tr>
+                  <td class="mono" style="font-size:11px;color:var(--text-dim);">
+                    {new Date(log.createdAt).toISOString().slice(0, 19).replace('T', ' ')}
+                  </td>
+                  <td><span class={`badge badge-${tone} mono`}>{log.action}</span></td>
+                  <td class="mono" style="font-weight:600;">{log.targetLabel || log.targetId || '—'}</td>
+                  <td style="font-size:12px;color:var(--text-muted);">{log.details || '—'}</td>
+                  <td class="mono" style="font-size:11px;color:var(--text-dim);">{log.ip || '—'}</td>
+                </tr>
+              );
+            })
+          )}
+        </tbody>
+      </table>
+    </div>
+  </section>
+</ConsoleLayout>

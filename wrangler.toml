@@ -1,0 +1,23 @@
+name = "safeblog-console"
+main = "./src/worker-entry.ts"
+compatibility_date = "2026-11-30"
+compatibility_flags = ["nodejs_compat_v2"]
+
+[assets]
+binding = "ASSETS"
+directory = "./dist/client"
+
+[[kv_namespaces]]
+binding = "SESSION"
+id = "7ae5408af86942fdbb558c42248fc3e3"
+
+[[durable_objects.bindings]]
+name = "CONSOLE_DO"
+class_name = "SafeBlogConsoleDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["SafeBlogConsoleDO"]
+
+[observability]
+enabled = true

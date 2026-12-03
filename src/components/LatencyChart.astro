@@ -1,0 +1,186 @@
+---
+import type { ServerProbeResult } from '../lib/servers';
+
+interface Props {
+  nodes: ServerProbeResult[];
+  title?: string;
+  subtitle?: string;
+  chartId?: string;
+}
+
+const {
+  nodes,
+  title = 'Server Pool Latency Comparison',
+  subtitle = 'Hover any node bar to inspect response time, DB status & API version',
+  chartId = 'latencyChart_' + Math.random().toString(36).slice(2, 8),
+} = Astro.props;
+---
+
+<div class="card" id={chartId}>
+  <div class="card-header">
+    <div>
+      <h2 class="card-title">{title}</h2>
+      <div class="card-desc">{subtitle}</div>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <span class="badge badge-emerald"><span class="dot"></span> Healthy</span>
+      <span class="badge badge-amber"><span class="dot"></span> Degraded</span>
+      <span class="badge badge-rose"><span class="dot"></span> Down / Offline</span>
+    </div>
+  </div>
+
+  <div class="chart-stage" data-latency-stage style="overflow-x:auto;"></div>
+</div>
+
+<script is:inline define:vars={{ chartId, initialNodes: nodes }}>
+  (function () {
+    const root = document.getElementById(chartId);
+    const stage = root?.querySelector('[data-latency-stage]');
+    if (!root || !stage) return;
+
+    function svgEl(tag, attrs) {
+      const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+      if (attrs) {
+        for (const [k, v] of Object.entries(attrs)) {
+          el.setAttribute(k, String(v));
+        }
+      }
+      return el;
+    }
+
+    function render(nodeList) {
+      stage.replaceChildren();
+      const list = (nodeList || []).slice();
+      if (list.length === 0) return;
+
+      const width = 860;
+      const height = 210;
+      const padL = 46;
+      const padR = 16;
+      const padT = 18;
+      const padB = 44;
+      const plotW = width - padL - padR;
+      const plotH = height - padT - padB;
+
+      const maxMs = Math.max(500, ...list.map((n) => n.latencyMs || 0));
+      const colW = plotW / list.length;
+      const barW = Math.min(54, Math.max(18, colW * 0.56));
+
+      const svg = svgEl('svg', {
+        viewBox: `0 0 ${width} ${height}`,
+        style: 'width:100%;min-width:520px;height:auto;display:block;',
+        role: 'img',
+        'aria-label': 'Server latency comparison chart',
+      });
+
+      [0, 0.5, 1].forEach((r) => {
+        const y = padT + plotH - r * plotH;
+        svg.appendChild(
+          svgEl('line', {
+            x1: padL,
+            y1: y,
+            x2: width - padR,
+            y2: y,
+            stroke: 'rgba(148,163,184,0.14)',
+            'stroke-dasharray': '3 3',
+          })
+        );
+        const txt = svgEl('text', {
+          x: padL - 8,
+          y: y + 4,
+          'text-anchor': 'end',
+          fill: '#64748b',
+          'font-size': '10',
+          'font-family': 'monospace',
+        });
+        txt.textContent = `${Math.round(maxMs * r)}ms`;
+        svg.appendChild(txt);
+      });
+
+      const cols = [];
+      list.forEach((n, i) => {
+        const g = svgEl('g', { class: 'bar-col' });
+        const x = padL + i * colW + (colW - barW) / 2;
+        const h = Math.max(6, ((n.latencyMs || 0) / maxMs) * plotH);
+        const y = padT + plotH - h;
+        const color =
+          n.healthState === 'healthy'
+            ? '#10b981'
+            : n.healthState === 'degraded'
+              ? '#f59e0b'
+              : n.healthState === 'offline_local'
+                ? '#64748b'
+                : '#f43f5e';
+
+        g.appendChild(
+          svgEl('rect', {
+            x: padL + i * colW,
+            y: padT,
+            width: colW,
+            height: plotH,
+            fill: 'transparent',
+          })
+        );
+        g.appendChild(
+          svgEl('rect', {
+            x,
+            y,
+            width: barW,
+            height: h,
+            rx: 5,
+            fill: color,
+          })
+        );
+
+        const valTxt = svgEl('text', {
+          x: x + barW / 2,
+          y: Math.max(padT + 10, y - 5),
+          'text-anchor': 'middle',
+          fill: '#94a3b8',
+          'font-size': '10',
+          'font-family': 'monospace',
+        });
+        valTxt.textContent = `${n.latencyMs}ms`;
+        g.appendChild(valTxt);
+
+        const lbl = svgEl('text', {
+          x: x + barW / 2,
+          y: height - 12,
+          'text-anchor': 'middle',
+          fill: '#64748b',
+          'font-size': '10',
+        });
+        const shortName = (n.name || '').replace(/^CF · /, '').slice(0, 13);
+        lbl.textContent = shortName;
+        g.appendChild(lbl);
+
+        g.addEventListener('mousemove', (e) => {
+          cols.forEach((c) => {
+            c.classList.toggle('active', c === g);
+            c.classList.toggle('dimmed', c !== g);
+          });
+          window.chartTooltip?.show(e.clientX, e.clientY, n.name, n.healthState.toUpperCase(), [
+            { label: 'Latency', value: `${n.latencyMs} ms`, color },
+            { label: 'HTTP Status', value: n.httpStatus || 'ERR' },
+            { label: 'MongoDB', value: n.databaseConnected === true ? 'Connected' : n.databaseConnected === false ? 'Disconnected' : 'N/A' },
+            { label: 'Version', value: n.apiVersion ? `v${n.apiVersion}` : '—' },
+          ]);
+        });
+
+        g.addEventListener('mouseleave', () => {
+          cols.forEach((c) => c.classList.remove('active', 'dimmed'));
+          window.chartTooltip?.hide();
+        });
+
+        cols.push(g);
+        svg.appendChild(g);
+      });
+
+      stage.appendChild(svg);
+    }
+
+    render(initialNodes);
+    window.updateLatencyChart = window.updateLatencyChart || {};
+    window.updateLatencyChart[chartId] = render;
+  })();
+</script>

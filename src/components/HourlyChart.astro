@@ -1,0 +1,174 @@
+---
+interface HourPoint {
+  hour: number;
+  label: string;
+  messages: number;
+  blogs: number;
+  total: number;
+}
+
+interface Props {
+  hours: HourPoint[];
+  title?: string;
+  subtitle?: string;
+  chartId?: string;
+}
+
+const {
+  hours,
+  title = '24-Hour Activity Distribution (UTC)',
+  subtitle = 'Hover any hour bar to inspect messages vs decoy blogs volume',
+  chartId = 'hourlyChart_' + Math.random().toString(36).slice(2, 8),
+} = Astro.props;
+
+const width = 640;
+const height = 210;
+const padL = 34;
+const padR = 12;
+const padT = 16;
+const padB = 28;
+const plotW = width - padL - padR;
+const plotH = height - padT - padB;
+
+const maxVal = Math.max(4, ...hours.map((h) => h.total));
+const peakHour = hours.reduce((best, cur) => (cur.total > best.total ? cur : best), hours[0] || { label: '00:00', total: 0 });
+const colW = plotW / 24;
+const barW = Math.max(8, colW - 6);
+---
+
+<div class="card" id={chartId}>
+  <div class="card-header">
+    <div>
+      <h2 class="card-title">{title}</h2>
+      <div class="card-desc">{subtitle}</div>
+    </div>
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+      <span class="badge badge-sky"><span class="dot"></span> Messages</span>
+      <span class="badge badge-amber"><span class="dot"></span> Blogs</span>
+      <span class="badge badge-emerald mono">Peak: {peakHour.label} ({peakHour.total})</span>
+    </div>
+  </div>
+
+  <div class="chart-stage" style="overflow-x:auto;">
+    <svg
+      viewBox={`0 0 ${width} ${height}`}
+      style="width:100%;min-width:460px;height:auto;display:block;"
+      role="img"
+      aria-label="24-hour activity bar chart"
+    >
+      {[0, 0.5, 1].map((r) => {
+        const y = padT + plotH - r * plotH;
+        return (
+          <g>
+            <line
+              x1={padL}
+              y1={y}
+              x2={width - padR}
+              y2={y}
+              stroke="rgba(148,163,184,0.14)"
+              stroke-dasharray="3 3"
+            />
+            <text x={padL - 6} y={y + 4} text-anchor="end" fill="#64748b" font-size="10" font-family="monospace">
+              {Math.round(maxVal * r)}
+            </text>
+          </g>
+        );
+      })}
+
+      {hours.map((h, i) => {
+        const x = padL + i * colW + (colW - barW) / 2;
+        const msgH = (h.messages / maxVal) * plotH;
+        const blogH = (h.blogs / maxVal) * plotH;
+        const msgY = padT + plotH - msgH;
+        const blogY = msgY - blogH;
+        return (
+          <g class="bar-col" data-hour-idx={i}>
+            <rect
+              x={padL + i * colW}
+              y={padT}
+              width={colW}
+              height={plotH}
+              fill="transparent"
+            />
+            {h.total === 0 ? (
+              <rect
+                x={x}
+                y={padT + plotH - 3}
+                width={barW}
+                height={3}
+                rx="1.5"
+                fill="rgba(148,163,184,0.18)"
+              />
+            ) : (
+              <>
+                {h.messages > 0 && (
+                  <rect
+                    x={x}
+                    y={msgY}
+                    width={barW}
+                    height={Math.max(2, msgH)}
+                    rx="2.5"
+                    fill="#38bdf8"
+                  />
+                )}
+                {h.blogs > 0 && (
+                  <rect
+                    x={x}
+                    y={blogY}
+                    width={barW}
+                    height={Math.max(2, blogH)}
+                    rx="2.5"
+                    fill="#f59e0b"
+                  />
+                )}
+              </>
+            )}
+            {i % 3 === 0 && (
+              <text
+                x={padL + i * colW + colW / 2}
+                y={height - 8}
+                text-anchor="middle"
+                fill="#64748b"
+                font-size="10"
+                font-family="monospace"
+              >
+                {String(h.hour).padStart(2, '0')}
+              </text>
+            )}
+          </g>
+        );
+      })}
+    </svg>
+  </div>
+</div>
+
+<script is:inline define:vars={{ chartId, hours }}>
+  (function () {
+    const root = document.getElementById(chartId);
+    if (!root || !hours) return;
+    const cols = Array.from(root.querySelectorAll('[data-hour-idx]'));
+
+    cols.forEach((col) => {
+      const idx = Number(col.getAttribute('data-hour-idx'));
+      const h = hours[idx];
+      if (!h) return;
+
+      col.addEventListener('mousemove', (e) => {
+        cols.forEach((c) => {
+          const ci = Number(c.getAttribute('data-hour-idx'));
+          c.classList.toggle('active', ci === idx);
+          c.classList.toggle('dimmed', ci !== idx);
+        });
+        window.chartTooltip?.show(e.clientX, e.clientY, `${h.label} UTC`, `${h.total} events`, [
+          { label: 'Messages', value: h.messages, color: '#38bdf8' },
+          { label: 'Decoy Blogs', value: h.blogs, color: '#f59e0b' },
+        ]);
+      });
+
+      col.addEventListener('mouseleave', () => {
+        cols.forEach((c) => c.classList.remove('active', 'dimmed'));
+        window.chartTooltip?.hide();
+      });
+    });
+  })();
+</script>

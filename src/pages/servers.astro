@@ -1,0 +1,485 @@
+---
+import ConsoleLayout from '../layouts/ConsoleLayout.astro';
+import StatCard from '../components/StatCard.astro';
+import LatencyChart from '../components/LatencyChart.astro';
+import { probeAllServers } from '../lib/servers';
+
+const initial = await probeAllServers();
+const s = initial.summary;
+---
+
+<ConsoleLayout
+  title="Servers Health"
+  subtitle="Live multi-Cloudflare Worker pool, Durable Object & local backend diagnostics"
+  activeNav="servers"
+>
+  <div slot="actions" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+    <select id="autoRefreshSelect" class="select" style="width:auto;padding:6px 10px;font-size:12px;">
+      <option value="0">Auto-refresh: Off</option>
+      <option value="10000">Auto-refresh: 10s</option>
+      <option value="30000" selected>Auto-refresh: 30s</option>
+      <option value="60000">Auto-refresh: 60s</option>
+    </select>
+    <button type="button" class="btn btn-sm btn-primary" id="probeNowBtn">Probe All Now</button>
+    <button type="button" class="btn btn-sm" id="openAddNodeBtn">+ Add Node</button>
+  </div>
+
+  <section class="grid-kpi" id="serverSummaryGrid">
+    <StatCard
+      label="Production Healthy"
+      value={`${s.healthyProduction}/${s.totalProduction}`}
+      badge={s.downProduction === 0 ? 'Pool Healthy' : `${s.downProduction} Down`}
+      tone={s.downProduction === 0 ? 'emerald' : 'rose'}
+      pulse={s.downProduction === 0}
+      foot="Cloudflare Workers + custom prod nodes"
+    />
+    <StatCard
+      label="Degraded Nodes"
+      value={s.degradedProduction}
+      badge={s.degradedProduction > 0 ? 'Check Latency/DB' : 'None'}
+      tone={s.degradedProduction > 0 ? 'amber' : 'muted'}
+      foot="High latency (>2.5s) or DB issue"
+    />
+    <StatCard
+      label="Average Latency"
+      value={`${s.avgLatencyMs}ms`}
+      badge={s.avgLatencyMs < 1000 ? 'Fast' : 'Moderate'}
+      tone={s.avgLatencyMs < 1000 ? 'sky' : 'amber'}
+      foot="Round-trip /api/health probe"
+    />
+    <StatCard
+      label="Local Dev Servers"
+      value={`${s.localRunning}/2`}
+      badge={s.localRunning > 0 ? 'Running' : 'Stopped'}
+      tone={s.localRunning > 0 ? 'emerald' : 'muted'}
+      foot="Express (:5000) & Wrangler (:8787)"
+    />
+  </section>
+
+  <LatencyChart
+    nodes={initial.nodes}
+    title="Live Latency Comparison Across All Nodes"
+    subtitle="Hover any bar to inspect latency, HTTP status, MongoDB connectivity & API version"
+    chartId="serversLatencyChart"
+  />
+
+  <section class="card">
+    <div class="card-header">
+      <div>
+        <h2 class="card-title">Backend Pool Nodes</h2>
+        <div class="card-desc" id="lastCheckedLabel">
+          Last probed: {new Date(s.checkedAt).toLocaleTimeString()} · Discovered from mobile/lib/config/api_config.dart, BACKEND_NODES &amp; custom nodes
+        </div>
+      </div>
+    </div>
+
+    <div class="grid-servers" id="serversGrid">
+      {initial.nodes.map((node) => {
+        const tone =
+          node.healthState === 'healthy'
+            ? 'emerald'
+            : node.healthState === 'degraded'
+              ? 'amber'
+              : node.healthState === 'offline_local'
+                ? 'muted'
+                : 'rose';
+        const latencyPct = Math.min(100, Math.max(6, Math.round((node.latencyMs / 2500) * 100)));
+        return (
+          <div
+            class="card"
+            style="padding:16px;background:var(--bg-input);box-shadow:none;display:flex;flex-direction:column;gap:11px;"
+          >
+            <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px;">
+              <div>
+                <div style="font-weight:700;font-size:14px;">{node.name}</div>
+                <div style="display:flex;gap:6px;margin-top:4px;flex-wrap:wrap;">
+                  <span class="badge badge-muted">{node.environment}</span>
+                  <span class="badge badge-muted">{node.source}</span>
+                </div>
+              </div>
+              <span class={`badge badge-${tone}`}>
+                <span class="dot"></span>
+                {node.healthState.replace('_', ' ').toUpperCase()}
+              </span>
+            </div>
+
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;background:var(--bg-card);padding:7px 10px;border-radius:8px;border:1px solid var(--border);">
+              <span class="mono" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+                {node.url}
+              </span>
+              <button
+                type="button"
+                class="btn btn-sm"
+                style="padding:3px 8px;font-size:11px;"
+                onclick={`window.copyText('${node.url}', 'Server URL')`}
+              >
+                Copy
+              </button>
+            </div>
+
+            <div>
+              <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:4px;">
+                <span style="color:var(--text-muted);">Response Latency</span>
+                <span class="mono" style="font-weight:700;">{node.latencyMs} ms</span>
+              </div>
+              <div class="bar-track">
+                <div
+                  class="bar-fill"
+                  style={`width:${latencyPct}%;background:${
+                    node.healthState === 'healthy'
+                      ? 'var(--emerald)'
+                      : node.healthState === 'degraded'
+                        ? 'var(--amber)'
+                        : 'var(--rose)'
+                  };`}
+                ></div>
+              </div>
+            </div>
+
+            <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px;font-size:12px;">
+              <div>
+                <span style="color:var(--text-dim);">MongoDB:</span>{' '}
+                <strong style={`color:${node.databaseConnected ? 'var(--emerald)' : 'var(--rose)'};`}>
+                  {node.databaseConnected === true
+                    ? 'Connected'
+                    : node.databaseConnected === false
+                      ? 'Disconnected'
+                      : 'N/A'}
+                </strong>
+              </div>
+              <div>
+                <span style="color:var(--text-dim);">HTTP:</span>{' '}
+                <strong class="mono">{node.httpStatus || 'ERR'}</strong>
+              </div>
+              <div>
+                <span style="color:var(--text-dim);">Version:</span>{' '}
+                <strong class="mono">{node.apiVersion || '—'}</strong>
+              </div>
+              <div>
+                <span style="color:var(--text-dim);">Google OAuth:</span>{' '}
+                <strong>
+                  {node.googleClientIdConfigured === true
+                    ? 'Ready'
+                    : node.googleClientIdConfigured === false
+                      ? 'Missing'
+                      : '—'}
+                </strong>
+              </div>
+            </div>
+
+            {node.error && (
+              <div style="font-size:11px;color:var(--rose);background:var(--rose-soft);padding:6px 9px;border-radius:7px;">
+                {node.error}
+              </div>
+            )}
+
+            <div style="display:flex;align-items:center;justify-content:space-between;font-size:11px;color:var(--text-dim);border-top:1px solid var(--border);padding-top:8px;">
+              <span>{node.notes || ''}</span>
+              {node.removable && (
+                <button
+                  type="button"
+                  class="btn btn-sm btn-danger remove-node-btn"
+                  data-id={node.id}
+                  style="padding:3px 8px;font-size:11px;"
+                >
+                  Remove
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  </section>
+
+  <div class="modal-backdrop" id="addNodeModal">
+    <div class="modal">
+      <div class="modal-header">
+        <h3 class="modal-title">Add Custom Server Node</h3>
+        <button type="button" class="btn btn-sm" id="closeAddNodeBtn">Close</button>
+      </div>
+      <form id="addNodeForm" class="form-grid">
+        <div>
+          <label class="field-label" for="nodeName">Node Label</label>
+          <input id="nodeName" class="input" placeholder="e.g. CF · backup-worker" required />
+        </div>
+        <div>
+          <label class="field-label" for="nodeUrl">Base URL</label>
+          <input id="nodeUrl" class="input mono" placeholder="https://safeblog-be.example.workers.dev" required />
+        </div>
+        <div>
+          <label class="field-label" for="nodeEnv">Environment</label>
+          <select id="nodeEnv" class="select">
+            <option value="production">Production</option>
+            <option value="staging">Staging</option>
+            <option value="local">Local</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label" for="nodeNotes">Notes (optional)</label>
+          <input id="nodeNotes" class="input" placeholder="Cloudflare account email or region" />
+        </div>
+        <button type="submit" class="btn btn-primary">Save &amp; Probe Node</button>
+      </form>
+    </div>
+  </div>
+
+  <script is:inline>
+    const serversGrid = document.getElementById('serversGrid');
+    const summaryGrid = document.getElementById('serverSummaryGrid');
+    const lastCheckedLabel = document.getElementById('lastCheckedLabel');
+    const probeNowBtn = document.getElementById('probeNowBtn');
+    const autoRefreshSelect = document.getElementById('autoRefreshSelect');
+    const addNodeModal = document.getElementById('addNodeModal');
+
+    function el(tag, attrs, text) {
+      const node = document.createElement(tag);
+      if (attrs) {
+        for (const [k, v] of Object.entries(attrs)) {
+          if (k === 'style') node.setAttribute('style', v);
+          else if (k === 'class') node.className = v;
+          else node.setAttribute(k, v);
+        }
+      }
+      if (text !== undefined) node.textContent = text;
+      return node;
+    }
+
+    function renderSummary(s) {
+      if (!summaryGrid) return;
+      summaryGrid.replaceChildren();
+      const cards = [
+        {
+          label: 'Production Healthy',
+          value: `${s.healthyProduction}/${s.totalProduction}`,
+          badge: s.downProduction === 0 ? 'Pool Healthy' : `${s.downProduction} Down`,
+          tone: s.downProduction === 0 ? 'emerald' : 'rose',
+          foot: 'Cloudflare Workers + custom prod nodes',
+        },
+        {
+          label: 'Degraded Nodes',
+          value: String(s.degradedProduction),
+          badge: s.degradedProduction > 0 ? 'Check Latency/DB' : 'None',
+          tone: s.degradedProduction > 0 ? 'amber' : 'muted',
+          foot: 'High latency (>2.5s) or DB issue',
+        },
+        {
+          label: 'Average Latency',
+          value: `${s.avgLatencyMs}ms`,
+          badge: s.avgLatencyMs < 1000 ? 'Fast' : 'Moderate',
+          tone: s.avgLatencyMs < 1000 ? 'sky' : 'amber',
+          foot: 'Round-trip /api/health probe',
+        },
+        {
+          label: 'Local Dev Servers',
+          value: `${s.localRunning}/2`,
+          badge: s.localRunning > 0 ? 'Running' : 'Stopped',
+          tone: s.localRunning > 0 ? 'emerald' : 'muted',
+          foot: 'Express (:5000) & Wrangler (:8787)',
+        },
+      ];
+
+      for (const c of cards) {
+        const card = el('div', { class: 'stat-card' });
+        const top = el('div', { class: 'stat-top' });
+        top.appendChild(el('span', { class: 'stat-label' }, c.label));
+        top.appendChild(el('span', { class: `badge badge-${c.tone}` }, c.badge));
+        card.appendChild(top);
+        card.appendChild(el('div', { class: 'stat-value' }, c.value));
+        card.appendChild(el('div', { class: 'stat-foot' }, c.foot));
+        summaryGrid.appendChild(card);
+      }
+    }
+
+    function renderNodes(nodes) {
+      if (!serversGrid) return;
+      serversGrid.replaceChildren();
+
+      for (const node of nodes) {
+        const tone =
+          node.healthState === 'healthy'
+            ? 'emerald'
+            : node.healthState === 'degraded'
+              ? 'amber'
+              : node.healthState === 'offline_local'
+                ? 'muted'
+                : 'rose';
+        const latencyPct = Math.min(100, Math.max(6, Math.round((node.latencyMs / 2500) * 100)));
+
+        const card = el('div', {
+          class: 'card',
+          style: 'padding:16px;background:var(--bg-input);box-shadow:none;display:flex;flex-direction:column;gap:11px;',
+        });
+
+        const head = el('div', { style: 'display:flex;align-items:flex-start;justify-content:space-between;gap:8px;' });
+        const left = el('div');
+        left.appendChild(el('div', { style: 'font-weight:700;font-size:14px;' }, node.name));
+        const tags = el('div', { style: 'display:flex;gap:6px;margin-top:4px;flex-wrap:wrap;' });
+        tags.appendChild(el('span', { class: 'badge badge-muted' }, node.environment));
+        tags.appendChild(el('span', { class: 'badge badge-muted' }, node.source));
+        left.appendChild(tags);
+        head.appendChild(left);
+
+        const statusBadge = el('span', { class: `badge badge-${tone}` });
+        statusBadge.appendChild(el('span', { class: 'dot' }));
+        statusBadge.appendChild(document.createTextNode(' ' + node.healthState.replace('_', ' ').toUpperCase()));
+        head.appendChild(statusBadge);
+        card.appendChild(head);
+
+        const urlRow = el('div', {
+          style: 'display:flex;align-items:center;justify-content:space-between;gap:8px;background:var(--bg-card);padding:7px 10px;border-radius:8px;border:1px solid var(--border);',
+        });
+        urlRow.appendChild(
+          el('span', { class: 'mono', style: 'font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;' }, node.url)
+        );
+        const copyBtn = el('button', { type: 'button', class: 'btn btn-sm', style: 'padding:3px 8px;font-size:11px;' }, 'Copy');
+        copyBtn.addEventListener('click', () => window.copyText(node.url, 'Server URL'));
+        urlRow.appendChild(copyBtn);
+        card.appendChild(urlRow);
+
+        const latWrap = el('div');
+        const latTop = el('div', { style: 'display:flex;justify-content:space-between;font-size:12px;margin-bottom:4px;' });
+        latTop.appendChild(el('span', { style: 'color:var(--text-muted);' }, 'Response Latency'));
+        latTop.appendChild(el('span', { class: 'mono', style: 'font-weight:700;' }, `${node.latencyMs} ms`));
+        latWrap.appendChild(latTop);
+        const track = el('div', { class: 'bar-track' });
+        const barColor =
+          node.healthState === 'healthy' ? 'var(--emerald)' : node.healthState === 'degraded' ? 'var(--amber)' : 'var(--rose)';
+        track.appendChild(el('div', { class: 'bar-fill', style: `width:${latencyPct}%;background:${barColor};` }));
+        latWrap.appendChild(track);
+        card.appendChild(latWrap);
+
+        const meta = el('div', { style: 'display:grid;grid-template-columns:repeat(2,1fr);gap:8px;font-size:12px;' });
+        const dbCell = el('div');
+        dbCell.appendChild(el('span', { style: 'color:var(--text-dim);' }, 'MongoDB: '));
+        dbCell.appendChild(
+          el(
+            'strong',
+            { style: `color:${node.databaseConnected ? 'var(--emerald)' : 'var(--rose)'};` },
+            node.databaseConnected === true ? 'Connected' : node.databaseConnected === false ? 'Disconnected' : 'N/A'
+          )
+        );
+        meta.appendChild(dbCell);
+
+        const httpCell = el('div');
+        httpCell.appendChild(el('span', { style: 'color:var(--text-dim);' }, 'HTTP: '));
+        httpCell.appendChild(el('strong', { class: 'mono' }, String(node.httpStatus || 'ERR')));
+        meta.appendChild(httpCell);
+
+        const verCell = el('div');
+        verCell.appendChild(el('span', { style: 'color:var(--text-dim);' }, 'Version: '));
+        verCell.appendChild(el('strong', { class: 'mono' }, node.apiVersion || '—'));
+        meta.appendChild(verCell);
+
+        const gCell = el('div');
+        gCell.appendChild(el('span', { style: 'color:var(--text-dim);' }, 'Google OAuth: '));
+        gCell.appendChild(
+          el(
+            'strong',
+            {},
+            node.googleClientIdConfigured === true ? 'Ready' : node.googleClientIdConfigured === false ? 'Missing' : '—'
+          )
+        );
+        meta.appendChild(gCell);
+        card.appendChild(meta);
+
+        if (node.error) {
+          card.appendChild(
+            el('div', { style: 'font-size:11px;color:var(--rose);background:var(--rose-soft);padding:6px 9px;border-radius:7px;' }, node.error)
+          );
+        }
+
+        const foot = el('div', {
+          style: 'display:flex;align-items:center;justify-content:space-between;font-size:11px;color:var(--text-dim);border-top:1px solid var(--border);padding-top:8px;',
+        });
+        foot.appendChild(el('span', {}, node.notes || ''));
+        if (node.removable) {
+          const rmBtn = el('button', { type: 'button', class: 'btn btn-sm btn-danger', style: 'padding:3px 8px;font-size:11px;' }, 'Remove');
+          rmBtn.addEventListener('click', () => removeNode(node.id));
+          foot.appendChild(rmBtn);
+        }
+        card.appendChild(foot);
+
+        serversGrid.appendChild(card);
+      }
+    }
+
+    async function refreshServers() {
+      if (probeNowBtn) {
+        probeNowBtn.disabled = true;
+        probeNowBtn.textContent = 'Probing...';
+      }
+      try {
+        const res = await fetch('/api/servers/health');
+        const data = await res.json();
+        if (data.success) {
+          renderSummary(data.summary);
+          renderNodes(data.nodes);
+          window.updateLatencyChart?.serversLatencyChart?.(data.nodes);
+          if (lastCheckedLabel) {
+            lastCheckedLabel.textContent =
+              'Last probed: ' + new Date(data.summary.checkedAt).toLocaleTimeString() +
+              ' · Discovered from mobile/lib/config/api_config.dart, BACKEND_NODES & custom nodes';
+          }
+        }
+      } catch (_) {
+        window.showToast('Failed to probe servers', 'err');
+      } finally {
+        if (probeNowBtn) {
+          probeNowBtn.disabled = false;
+          probeNowBtn.textContent = 'Probe All Now';
+        }
+      }
+    }
+
+    async function removeNode(id) {
+      const res = await fetch('/api/servers/nodes?id=' + encodeURIComponent(id), { method: 'DELETE' });
+      if (res.ok) {
+        window.showToast('Custom node removed', 'ok');
+        refreshServers();
+      } else {
+        window.showToast('Failed to remove node', 'err');
+      }
+    }
+
+    document.querySelectorAll('.remove-node-btn').forEach((btn) => {
+      btn.addEventListener('click', () => removeNode(btn.getAttribute('data-id')));
+    });
+
+    probeNowBtn?.addEventListener('click', refreshServers);
+
+    let timer = setInterval(refreshServers, 30000);
+    autoRefreshSelect?.addEventListener('change', () => {
+      clearInterval(timer);
+      const ms = Number(autoRefreshSelect.value);
+      if (ms > 0) timer = setInterval(refreshServers, ms);
+    });
+
+    document.getElementById('openAddNodeBtn')?.addEventListener('click', () => addNodeModal?.classList.add('open'));
+    document.getElementById('closeAddNodeBtn')?.addEventListener('click', () => addNodeModal?.classList.remove('open'));
+
+    document.getElementById('addNodeForm')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const payload = {
+        name: document.getElementById('nodeName').value,
+        url: document.getElementById('nodeUrl').value,
+        environment: document.getElementById('nodeEnv').value,
+        notes: document.getElementById('nodeNotes').value,
+      };
+      const res = await fetch('/api/servers/nodes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        window.showToast(data.error || 'Failed to add node', 'err');
+        return;
+      }
+      addNodeModal?.classList.remove('open');
+      document.getElementById('addNodeForm').reset();
+      window.showToast('Server node added', 'ok');
+      refreshServers();
+    });
+  </script>
+</ConsoleLayout>

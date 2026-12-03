@@ -1,0 +1,843 @@
+---
+import ConsoleLayout from '../layouts/ConsoleLayout.astro';
+import { connectDb, User, DecoyBlog, PrivateChat, Message } from '../lib/db';
+import { decryptPin } from '../lib/pinVault';
+
+const initialQuery = Astro.url.searchParams.get('q') || '';
+const initialSort = Astro.url.searchParams.get('sort') || 'lastActive';
+
+let dbError: string | null = null;
+let initialUsers: Array<{
+  id: string;
+  username: string;
+  email: string;
+  displayName: string;
+  bio: string;
+  emojiStatus: string;
+  googleId: string | null;
+  authMethod: string;
+  isActive: boolean;
+  isOnline: boolean;
+  isActiveToday: boolean;
+  hasFcmToken: boolean;
+  streakCount: number;
+  followersCount: number;
+  followingCount: number;
+  blogsCount: number;
+  chatsCount: number;
+  messagesSentCount: number;
+  blogPin: string | null;
+  safePin: string | null;
+  blogPinHash: string;
+  safePinHash: string;
+  lastActiveDate: string | null;
+  createdAt: string | null;
+}> = [];
+
+try {
+  await connectDb();
+
+  const now = new Date();
+  const onlineCutoff = new Date(now.getTime() - 90 * 1000);
+  const startOfToday = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+
+  const [users, blogAgg, msgAgg, chatAgg] = await Promise.all([
+    User.find({}).select('+blogPinHash +safePinHash +blogPinEnc +safePinEnc').lean(),
+    DecoyBlog.aggregate([{ $group: { _id: '$userId', count: { $sum: 1 } } }]),
+    Message.aggregate([{ $group: { _id: '$senderId', count: { $sum: 1 } } }]),
+    PrivateChat.aggregate([
+      { $unwind: '$participants' },
+      { $group: { _id: '$participants', count: { $sum: 1 } } },
+    ]),
+  ]);
+
+  const blogMap = new Map(blogAgg.map((r) => [String(r._id), Number(r.count || 0)]));
+  const msgMap = new Map(msgAgg.map((r) => [String(r._id), Number(r.count || 0)]));
+  const chatMap = new Map(chatAgg.map((r) => [String(r._id), Number(r.count || 0)]));
+
+  initialUsers = users
+    .map((u) => {
+      const id = u._id.toString();
+      const la = u.lastActiveDate ? new Date(u.lastActiveDate) : null;
+      return {
+        id,
+        username: u.username,
+        email: u.email,
+        displayName: u.displayName || u.username,
+        bio: u.bio || '',
+        emojiStatus: u.emojiStatus || '',
+        googleId: u.googleId || null,
+        authMethod: u.googleId ? 'Google + PIN' : 'Email + PIN',
+        isActive: u.isActive !== false,
+        isOnline: Boolean(la && la >= onlineCutoff),
+        isActiveToday: Boolean(la && la >= startOfToday),
+        hasFcmToken: Boolean(u.fcmToken),
+        streakCount: u.streakCount || 0,
+        followersCount: Array.isArray(u.followers) ? u.followers.length : 0,
+        followingCount: Array.isArray(u.following) ? u.following.length : 0,
+        blogsCount: blogMap.get(id) || 0,
+        chatsCount: chatMap.get(id) || 0,
+        messagesSentCount: msgMap.get(id) || 0,
+        blogPin: decryptPin(u.blogPinEnc),
+        safePin: decryptPin(u.safePinEnc),
+        blogPinHash: u.blogPinHash || '',
+        safePinHash: u.safePinHash || '',
+        lastActiveDate: la ? la.toISOString() : null,
+        createdAt: u.createdAt ? new Date(u.createdAt).toISOString() : null,
+      };
+    })
+    .sort((a, b) => {
+      if (a.isOnline !== b.isOnline) return a.isOnline ? -1 : 1;
+      const ta = a.lastActiveDate ? new Date(a.lastActiveDate).getTime() : 0;
+      const tb = b.lastActiveDate ? new Date(b.lastActiveDate).getTime() : 0;
+      if (tb !== ta) return tb - ta;
+      return new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime();
+    });
+} catch (err) {
+  dbError = err instanceof Error ? err.message : 'Failed to load users';
+}
+
+const savedPinsCount = initialUsers.filter((u) => u.blogPin || u.safePin).length;
+const missingPinsCount = initialUsers.length - savedPinsCount;
+const onlineCount = initialUsers.filter((u) => u.isOnline).length;
+const googleCount = initialUsers.filter((u) => Boolean(u.googleId)).length;
+---
+
+<ConsoleLayout
+  title="Users & Credentials"
+  subtitle="Direct usernames, emails, Blog PINs & Safe PINs for personal console management"
+  activeNav="users"
+>
+  <div slot="actions" style="display:flex;gap:8px;flex-wrap:wrap;">
+    <button type="button" class="btn btn-sm" id="toggleMaskPinsBtn">Mask PINs</button>
+    <a href="/api/export?type=users&format=csv" class="btn btn-sm">Export Users CSV</a>
+    <button type="button" class="btn btn-sm btn-primary" id="openCreateUserBtn">+ Create User</button>
+  </div>
+
+  <div class="card" style="padding:13px 16px;border-color:rgba(56,189,248,0.3);background:var(--sky-soft);font-size:12px;display:flex;align-items:flex-start;gap:10px;">
+    <span class="badge badge-sky">Direct PIN Vault</span>
+    <div style="color:var(--text-muted);">
+      New signups, PIN resets, and PIN unlocks automatically store an AES-256-GCM encrypted copy so direct 4-digit <strong style="color:var(--text);">Blog PIN</strong> &amp; <strong style="color:var(--text);">Safe PIN</strong> appear right here.
+      Legacy users created earlier show <strong style="color:var(--text);">Not saved</strong> until they unlock once (after Worker deploy) or you assign/verify their PIN via <strong style="color:var(--text);">Set PIN</strong>.
+    </div>
+  </div>
+
+  {dbError && (
+    <div class="card" style="border-color:var(--rose);background:var(--rose-soft);">
+      <strong style="color:var(--rose);">Database Error:</strong> {dbError}
+    </div>
+  )}
+
+  <div style="display:flex;gap:8px;flex-wrap:wrap;">
+    <button type="button" class="btn btn-sm quick-filter-pill" data-filter="all">
+      All Users ({initialUsers.length})
+    </button>
+    <button type="button" class="btn btn-sm quick-filter-pill" data-filter="pins_saved">
+      Direct PIN Saved ({savedPinsCount})
+    </button>
+    <button type="button" class="btn btn-sm quick-filter-pill" data-filter="pins_missing">
+      Legacy Not Saved ({missingPinsCount})
+    </button>
+    <button type="button" class="btn btn-sm quick-filter-pill" data-filter="online">
+      Online Now ({onlineCount})
+    </button>
+    <button type="button" class="btn btn-sm quick-filter-pill" data-filter="google">
+      Google OAuth ({googleCount})
+    </button>
+  </div>
+
+  <section class="card">
+    <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;justify-content:space-between;margin-bottom:14px;">
+      <div style="display:flex;gap:10px;flex-wrap:wrap;flex:1;min-width:260px;">
+        <input
+          id="searchInput"
+          class="input"
+          style="max-width:300px;"
+          value={initialQuery}
+          placeholder="Search @username, email, name, or ID..."
+        />
+        <select id="filterSelect" class="select" style="max-width:170px;">
+          <option value="all">All Users ({initialUsers.length})</option>
+          <option value="online">Online Now</option>
+          <option value="today">Active Today</option>
+          <option value="7d">Active 7 Days</option>
+          <option value="pins_saved">Direct PIN Saved</option>
+          <option value="pins_missing">Legacy (PIN Not Saved)</option>
+          <option value="google">Google OAuth</option>
+          <option value="pin">Email + PIN Only</option>
+          <option value="fcm">FCM Push Ready</option>
+          <option value="disabled">Disabled Accounts</option>
+        </select>
+        <select id="sortSelect" class="select" style="max-width:170px;">
+          <option value="lastActive">Sort: Last Active</option>
+          <option value="newest">Sort: Newest</option>
+          <option value="username">Sort: Username A-Z</option>
+          <option value="messages">Sort: Most Messages</option>
+          <option value="blogs">Sort: Most Blogs</option>
+          <option value="streak">Sort: Highest Streak</option>
+        </select>
+      </div>
+      <div class="mono" id="userCountLabel" style="font-size:12px;color:var(--text-muted);">
+        Showing {initialUsers.length} of {initialUsers.length} users
+      </div>
+    </div>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>User &amp; Username</th>
+            <th>Auth &amp; Push</th>
+            <th>Presence</th>
+            <th>Activity</th>
+            <th>Blog PIN (Decoy)</th>
+            <th>Safe PIN (Secret)</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody id="usersTableBody"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- Inspect / Manage User & PINs Modal -->
+  <div class="modal-backdrop" id="userModal">
+    <div class="modal" style="max-width:640px;">
+      <div class="modal-header">
+        <div>
+          <h3 class="modal-title" id="modalUserTitle">User Inspector</h3>
+          <div class="mono" id="modalUserSub" style="font-size:12px;color:var(--text-dim);"></div>
+        </div>
+        <button type="button" class="btn btn-sm" id="closeUserModalBtn">Close</button>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:16px;">
+        <!-- Direct Credentials -->
+        <div style="padding:14px;border-radius:12px;background:var(--bg-input);border:1px solid var(--border);display:flex;flex-direction:column;gap:12px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <strong style="font-size:13px;">User Credentials &amp; Direct PINs</strong>
+            <div style="display:flex;gap:6px;align-items:center;">
+              <button type="button" class="btn btn-sm btn-sky" style="padding:3px 9px;font-size:11px;" id="copyAllCredsBtn">Copy All</button>
+              <span class="badge badge-muted" id="modalAuthBadge"></span>
+            </div>
+          </div>
+
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;font-size:12px;">
+            <div>
+              <div style="color:var(--text-dim);">Username</div>
+              <div style="display:flex;align-items:center;gap:6px;margin-top:2px;">
+                <code class="mono" id="modalUsernameVal" style="font-weight:700;"></code>
+                <button type="button" class="btn btn-sm" style="padding:2px 7px;font-size:11px;" id="copyUsernameBtn">Copy</button>
+              </div>
+            </div>
+            <div>
+              <div style="color:var(--text-dim);">Email</div>
+              <div style="display:flex;align-items:center;gap:6px;margin-top:2px;">
+                <code class="mono" id="modalEmailVal" style="overflow:hidden;text-overflow:ellipsis;"></code>
+                <button type="button" class="btn btn-sm" style="padding:2px 7px;font-size:11px;" id="copyEmailBtn">Copy</button>
+              </div>
+            </div>
+          </div>
+
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+            <div style="padding:10px 12px;border-radius:10px;background:var(--bg-card);border:1px solid var(--border);">
+              <div style="font-size:11px;color:var(--text-dim);margin-bottom:4px;">Blog PIN (Decoy Blog)</div>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                <span class="mono" id="modalBlogPinVal" style="font-size:20px;font-weight:800;letter-spacing:0.14em;color:var(--amber);"></span>
+                <button type="button" class="btn btn-sm" style="padding:3px 8px;font-size:11px;" id="copyBlogPinBtn">Copy</button>
+              </div>
+            </div>
+            <div style="padding:10px 12px;border-radius:10px;background:var(--bg-card);border:1px solid var(--border);">
+              <div style="font-size:11px;color:var(--text-dim);margin-bottom:4px;">Safe PIN (Secret Chat)</div>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                <span class="mono" id="modalSafePinVal" style="font-size:20px;font-weight:800;letter-spacing:0.14em;color:var(--sky);"></span>
+                <button type="button" class="btn btn-sm" style="padding:3px 8px;font-size:11px;" id="copySafePinBtn">Copy</button>
+              </div>
+            </div>
+          </div>
+
+          <details style="font-size:11px;color:var(--text-dim);">
+            <summary style="cursor:pointer;user-select:none;">Technical bcrypt hashes (optional)</summary>
+            <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px;">
+              <div>
+                <div style="display:flex;justify-content:space-between;margin-bottom:2px;">
+                  <span>blogPinHash</span>
+                  <button type="button" class="btn btn-sm" style="padding:1px 7px;font-size:10px;" id="copyBlogHashBtn">Copy</button>
+                </div>
+                <div class="mono" id="modalBlogHash" style="word-break:break-all;background:var(--bg-card);padding:6px 8px;border-radius:6px;border:1px solid var(--border);"></div>
+              </div>
+              <div>
+                <div style="display:flex;justify-content:space-between;margin-bottom:2px;">
+                  <span>safePinHash</span>
+                  <button type="button" class="btn btn-sm" style="padding:1px 7px;font-size:10px;" id="copySafeHashBtn">Copy</button>
+                </div>
+                <div class="mono" id="modalSafeHash" style="word-break:break-all;background:var(--bg-card);padding:6px 8px;border-radius:6px;border:1px solid var(--border);"></div>
+              </div>
+            </div>
+          </details>
+        </div>
+
+        <!-- Reset / Set Dual PINs -->
+        <form id="resetPinsForm" style="padding:14px;border-radius:12px;background:var(--bg-input);border:1px solid var(--border);display:flex;flex-direction:column;gap:10px;">
+          <strong style="font-size:13px;">Set / Reset Dual PINs</strong>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+            <div>
+              <label class="field-label" for="newBlogPinInput">New Blog PIN (4 digits)</label>
+              <input id="newBlogPinInput" class="input mono" maxlength="4" placeholder="e.g. 1234" />
+            </div>
+            <div>
+              <label class="field-label" for="newSafePinInput">New Safe PIN (4 digits)</label>
+              <input id="newSafePinInput" class="input mono" maxlength="4" placeholder="e.g. 9999" />
+            </div>
+          </div>
+          <div id="resetPinsResult" style="display:none;font-size:12px;padding:9px 11px;border-radius:8px;background:var(--emerald-soft);color:var(--emerald);"></div>
+          <button type="submit" class="btn btn-primary">Save New PINs</button>
+        </form>
+
+        <!-- Verify PIN Tester -->
+        <form id="verifyPinForm" style="padding:14px;border-radius:12px;background:var(--bg-input);border:1px solid var(--border);display:flex;flex-direction:column;gap:10px;">
+          <strong style="font-size:13px;">Test / Verify 4-Digit PIN (also saves legacy PIN if matched)</strong>
+          <div style="display:flex;gap:8px;">
+            <input id="verifyPinInput" class="input mono" maxlength="4" pattern="\d{4}" placeholder="Enter 4-digit PIN (e.g. 1234)" required />
+            <button type="submit" class="btn btn-sky">Verify PIN</button>
+          </div>
+          <div id="verifyPinResult" style="display:none;font-size:12px;padding:8px 10px;border-radius:8px;"></div>
+        </form>
+
+        <!-- Profile & Account Status -->
+        <form id="editUserForm" style="padding:14px;border-radius:12px;background:var(--bg-input);border:1px solid var(--border);display:flex;flex-direction:column;gap:10px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <strong style="font-size:13px;">Profile &amp; Account Controls</strong>
+            <button type="button" class="btn btn-sm" id="toggleActiveBtn"></button>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+            <div>
+              <label class="field-label" for="editUsernameInput">Username</label>
+              <input id="editUsernameInput" class="input mono" required />
+            </div>
+            <div>
+              <label class="field-label" for="editDisplayNameInput">Display Name</label>
+              <input id="editDisplayNameInput" class="input" />
+            </div>
+          </div>
+          <div style="display:grid;grid-template-columns:2fr 1fr;gap:10px;">
+            <div>
+              <label class="field-label" for="editBioInput">Bio</label>
+              <input id="editBioInput" class="input" />
+            </div>
+            <div>
+              <label class="field-label" for="editStreakInput">Streak Days</label>
+              <input id="editStreakInput" type="number" min="0" class="input mono" />
+            </div>
+          </div>
+          <button type="submit" class="btn">Update Profile</button>
+        </form>
+
+        <!-- Danger Zone -->
+        <div style="padding:14px;border-radius:12px;border:1px solid rgba(244,63,94,0.35);background:var(--rose-soft);display:flex;flex-direction:column;gap:8px;">
+          <strong style="font-size:13px;color:var(--rose);">Danger Zone · Delete User</strong>
+          <div style="font-size:12px;color:var(--text-muted);">
+            Deletes this user, their decoy blogs, and their private chats/messages permanently. Type <code class="mono" id="deleteConfirmTarget"></code> to confirm.
+          </div>
+          <div style="display:flex;gap:8px;">
+            <input id="deleteConfirmInput" class="input mono" placeholder="Type username to confirm" />
+            <button type="button" class="btn btn-danger" id="deleteUserBtn">Delete User</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Create User Modal -->
+  <div class="modal-backdrop" id="createUserModal">
+    <div class="modal">
+      <div class="modal-header">
+        <h3 class="modal-title">Create SafeBlog User</h3>
+        <button type="button" class="btn btn-sm" id="closeCreateUserBtn">Close</button>
+      </div>
+      <form id="createUserForm" class="form-grid">
+        <div>
+          <label class="field-label" for="createEmail">Email</label>
+          <input id="createEmail" type="email" class="input" placeholder="user@safeblog.app" required />
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+          <div>
+            <label class="field-label" for="createUsername">Username</label>
+            <input id="createUsername" class="input mono" placeholder="john_doe" required />
+          </div>
+          <div>
+            <label class="field-label" for="createDisplayName">Display Name</label>
+            <input id="createDisplayName" class="input" placeholder="John Doe" />
+          </div>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+          <div>
+            <label class="field-label" for="createBlogPin">Blog PIN (4 digits)</label>
+            <input id="createBlogPin" class="input mono" maxlength="4" pattern="\d{4}" placeholder="1234" required />
+          </div>
+          <div>
+            <label class="field-label" for="createSafePin">Safe PIN (4 digits)</label>
+            <input id="createSafePin" class="input mono" maxlength="4" pattern="\d{4}" placeholder="9999" required />
+          </div>
+        </div>
+        <div id="createUserResult" style="display:none;padding:10px 12px;border-radius:9px;font-size:12px;"></div>
+        <button type="submit" class="btn btn-primary">Create User</button>
+      </form>
+    </div>
+  </div>
+
+  <script is:inline define:vars={{ initialUsers, initialSort }}>
+    let allUsers = initialUsers || [];
+    let selectedUser = null;
+    let maskPins = false;
+
+    const tbody = document.getElementById('usersTableBody');
+    const searchInput = document.getElementById('searchInput');
+    const filterSelect = document.getElementById('filterSelect');
+    const sortSelect = document.getElementById('sortSelect');
+    if (sortSelect && initialSort) sortSelect.value = initialSort;
+    const userCountLabel = document.getElementById('userCountLabel');
+    const userModal = document.getElementById('userModal');
+    const createUserModal = document.getElementById('createUserModal');
+    const toggleMaskPinsBtn = document.getElementById('toggleMaskPinsBtn');
+
+    function el(tag, attrs, text) {
+      const node = document.createElement(tag);
+      if (attrs) {
+        for (const [k, v] of Object.entries(attrs)) {
+          if (k === 'style') node.setAttribute('style', v);
+          else if (k === 'class') node.className = v;
+          else node.setAttribute(k, v);
+        }
+      }
+      if (text !== undefined) node.textContent = text;
+      return node;
+    }
+
+    function timeAgo(iso) {
+      if (!iso) return 'Never';
+      const diff = Date.now() - new Date(iso).getTime();
+      if (diff < 60000) return 'Just now';
+      if (diff < 3600000) return Math.floor(diff / 60000) + 'm ago';
+      if (diff < 86400000) return Math.floor(diff / 3600000) + 'h ago';
+      return Math.floor(diff / 86400000) + 'd ago';
+    }
+
+    function getFilteredUsers() {
+      const q = (searchInput?.value || '').trim().toLowerCase();
+      const filter = filterSelect?.value || 'all';
+      const sort = sortSelect?.value || 'lastActive';
+
+      let rows = allUsers.filter((u) => {
+        if (q) {
+          const hit =
+            u.username.toLowerCase().includes(q) ||
+            u.email.toLowerCase().includes(q) ||
+            u.displayName.toLowerCase().includes(q) ||
+            u.id.toLowerCase().includes(q);
+          if (!hit) return false;
+        }
+        switch (filter) {
+          case 'online': return u.isOnline;
+          case 'today': return u.isActiveToday;
+          case '7d': return u.lastActiveDate && Date.now() - new Date(u.lastActiveDate).getTime() <= 7 * 86400000;
+          case 'pins_saved': return Boolean(u.blogPin || u.safePin);
+          case 'pins_missing': return !u.blogPin && !u.safePin;
+          case 'google': return Boolean(u.googleId);
+          case 'pin': return !u.googleId;
+          case 'fcm': return u.hasFcmToken;
+          case 'disabled': return !u.isActive;
+          default: return true;
+        }
+      });
+
+      rows.sort((a, b) => {
+        switch (sort) {
+          case 'newest':
+            return new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime();
+          case 'username':
+            return a.username.localeCompare(b.username);
+          case 'streak':
+            return b.streakCount - a.streakCount;
+          case 'messages':
+            return b.messagesSentCount - a.messagesSentCount;
+          case 'blogs':
+            return b.blogsCount - a.blogsCount;
+          case 'lastActive':
+          default: {
+            if (a.isOnline !== b.isOnline) return a.isOnline ? -1 : 1;
+            const ta = a.lastActiveDate ? new Date(a.lastActiveDate).getTime() : 0;
+            const tb = b.lastActiveDate ? new Date(b.lastActiveDate).getTime() : 0;
+            if (tb !== ta) return tb - ta;
+            return new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime();
+          }
+        }
+      });
+
+      return rows;
+    }
+
+    function renderPinCell(pin, tone, label, userObj, focusInputId) {
+      const td = el('td');
+      const wrap = el('div', { style: 'display:flex;align-items:center;gap:6px;' });
+
+      if (pin) {
+        const badge = el(
+          'span',
+          {
+            class: `badge badge-${tone} mono`,
+            style: 'font-size:13px;font-weight:800;letter-spacing:0.12em;padding:4px 10px;',
+          },
+          maskPins ? '••••' : pin
+        );
+        wrap.appendChild(badge);
+
+        const cpBtn = el(
+          'button',
+          { type: 'button', class: 'btn btn-sm', style: 'padding:2px 7px;font-size:10px;' },
+          'Copy'
+        );
+        cpBtn.addEventListener('click', () => window.copyText(pin, label));
+        wrap.appendChild(cpBtn);
+      } else {
+        wrap.appendChild(el('span', { class: 'badge badge-muted', style: 'font-size:11px;' }, 'Not saved'));
+        const setBtn = el(
+          'button',
+          { type: 'button', class: 'btn btn-sm', style: 'padding:2px 7px;font-size:10px;' },
+          'Set PIN'
+        );
+        setBtn.addEventListener('click', () => {
+          openUserModal(userObj);
+          setTimeout(() => document.getElementById(focusInputId)?.focus(), 50);
+        });
+        wrap.appendChild(setBtn);
+      }
+
+      td.appendChild(wrap);
+      return td;
+    }
+
+    function renderTable() {
+      if (!tbody) return;
+      const rows = getFilteredUsers();
+      if (userCountLabel) {
+        userCountLabel.textContent = `Showing ${rows.length} of ${allUsers.length} users`;
+      }
+      tbody.replaceChildren();
+
+      if (rows.length === 0) {
+        const tr = el('tr');
+        const td = el('td', { colspan: '7', style: 'text-align:center;padding:28px;color:var(--text-dim);' }, 'No matching users found.');
+        tr.appendChild(td);
+        tbody.appendChild(tr);
+        return;
+      }
+
+      for (const u of rows) {
+        const tr = el('tr');
+
+        // User & Username
+        const tdUser = el('td');
+        const nameLine = el('div', { style: 'font-weight:650;display:flex;align-items:center;gap:6px;' });
+        nameLine.appendChild(document.createTextNode((u.emojiStatus ? u.emojiStatus + ' ' : '') + u.displayName));
+        if (!u.isActive) nameLine.appendChild(el('span', { class: 'badge badge-rose' }, 'Disabled'));
+        tdUser.appendChild(nameLine);
+
+        const handleLine = el('div', { style: 'display:flex;align-items:center;gap:6px;margin-top:2px;' });
+        handleLine.appendChild(el('span', { class: 'mono', style: 'font-size:12px;color:var(--sky);font-weight:600;' }, '@' + u.username));
+        const cpUser = el('button', { type: 'button', class: 'btn btn-sm', style: 'padding:1px 5px;font-size:10px;' }, 'Copy');
+        cpUser.addEventListener('click', () => window.copyText(u.username, 'Username'));
+        handleLine.appendChild(cpUser);
+        tdUser.appendChild(handleLine);
+        tdUser.appendChild(el('div', { class: 'mono', style: 'font-size:11px;color:var(--text-dim);margin-top:2px;' }, u.email));
+        tr.appendChild(tdUser);
+
+        // Auth & Push
+        const tdAuth = el('td');
+        const authWrap = el('div', { style: 'display:flex;flex-direction:column;gap:4px;align-items:flex-start;' });
+        authWrap.appendChild(el('span', { class: `badge ${u.googleId ? 'badge-amber' : 'badge-sky'}` }, u.authMethod));
+        authWrap.appendChild(el('span', { class: `badge ${u.hasFcmToken ? 'badge-emerald' : 'badge-muted'}` }, u.hasFcmToken ? 'FCM Ready' : 'No FCM'));
+        tdAuth.appendChild(authWrap);
+        tr.appendChild(tdAuth);
+
+        // Presence
+        const tdPres = el('td');
+        if (u.isOnline) {
+          const b = el('span', { class: 'badge badge-emerald' });
+          b.appendChild(el('span', { class: 'dot dot-pulse' }));
+          b.appendChild(document.createTextNode(' Online Now'));
+          tdPres.appendChild(b);
+        } else {
+          tdPres.appendChild(el('span', { class: 'badge badge-muted' }, timeAgo(u.lastActiveDate)));
+        }
+        tdPres.appendChild(
+          el('div', { style: 'font-size:11px;color:var(--text-dim);margin-top:4px;' }, 'Joined ' + (u.createdAt ? u.createdAt.slice(0, 10) : '—'))
+        );
+        tr.appendChild(tdPres);
+
+        // Activity
+        const tdAct = el('td');
+        tdAct.appendChild(el('div', { style: 'font-size:12px;' }, `${u.messagesSentCount} msgs · ${u.chatsCount} chats`));
+        tdAct.appendChild(el('div', { style: 'font-size:11px;color:var(--text-dim);' }, `${u.blogsCount} blogs · ${u.streakCount}d streak`));
+        tr.appendChild(tdAct);
+
+        // Direct PINs
+        tr.appendChild(renderPinCell(u.blogPin, 'amber', 'Blog PIN', u, 'newBlogPinInput'));
+        tr.appendChild(renderPinCell(u.safePin, 'sky', 'Safe PIN', u, 'newSafePinInput'));
+
+        // Actions
+        const tdActions = el('td');
+        const manageBtn = el('button', { type: 'button', class: 'btn btn-sm btn-sky' }, 'Manage / PINs');
+        manageBtn.addEventListener('click', () => openUserModal(u));
+        tdActions.appendChild(manageBtn);
+        tr.appendChild(tdActions);
+
+        tbody.appendChild(tr);
+      }
+    }
+
+    function openUserModal(u) {
+      selectedUser = u;
+      document.getElementById('modalUserTitle').textContent = u.displayName + ' (@' + u.username + ')';
+      document.getElementById('modalUserSub').textContent = 'ID: ' + u.id;
+      document.getElementById('modalAuthBadge').textContent = u.authMethod;
+      document.getElementById('modalUsernameVal').textContent = u.username;
+      document.getElementById('modalEmailVal').textContent = u.email;
+      document.getElementById('modalBlogPinVal').textContent = u.blogPin || 'Not saved';
+      document.getElementById('modalSafePinVal').textContent = u.safePin || 'Not saved';
+      document.getElementById('modalBlogHash').textContent = u.blogPinHash || '—';
+      document.getElementById('modalSafeHash').textContent = u.safePinHash || '—';
+
+      document.getElementById('verifyPinInput').value = '';
+      document.getElementById('verifyPinResult').style.display = 'none';
+      document.getElementById('newBlogPinInput').value = '';
+      document.getElementById('newSafePinInput').value = '';
+      document.getElementById('resetPinsResult').style.display = 'none';
+
+      document.getElementById('editUsernameInput').value = u.username;
+      document.getElementById('editDisplayNameInput').value = u.displayName;
+      document.getElementById('editBioInput').value = u.bio || '';
+      document.getElementById('editStreakInput').value = String(u.streakCount || 0);
+
+      const toggleBtn = document.getElementById('toggleActiveBtn');
+      toggleBtn.textContent = u.isActive ? 'Disable Account' : 'Enable Account';
+      toggleBtn.className = 'btn btn-sm ' + (u.isActive ? 'btn-danger' : 'btn-sky');
+
+      document.getElementById('deleteConfirmTarget').textContent = u.username;
+      document.getElementById('deleteConfirmInput').value = '';
+
+      userModal?.classList.add('open');
+    }
+
+    async function reloadUsersFromApi() {
+      const res = await fetch('/api/users');
+      const data = await res.json();
+      if (data.success) {
+        allUsers = data.users;
+        renderTable();
+        if (selectedUser) {
+          const updated = allUsers.find((x) => x.id === selectedUser.id);
+          if (updated) selectedUser = updated;
+        }
+      }
+    }
+
+    toggleMaskPinsBtn?.addEventListener('click', () => {
+      maskPins = !maskPins;
+      toggleMaskPinsBtn.textContent = maskPins ? 'Show PINs' : 'Mask PINs';
+      renderTable();
+    });
+
+    document.getElementById('closeUserModalBtn')?.addEventListener('click', () => userModal?.classList.remove('open'));
+    document.getElementById('copyUsernameBtn')?.addEventListener('click', () => selectedUser && window.copyText(selectedUser.username, 'Username'));
+    document.getElementById('copyEmailBtn')?.addEventListener('click', () => selectedUser && window.copyText(selectedUser.email, 'Email'));
+    document.getElementById('copyBlogPinBtn')?.addEventListener('click', () => selectedUser?.blogPin ? window.copyText(selectedUser.blogPin, 'Blog PIN') : window.showToast('Blog PIN not saved yet', 'err'));
+    document.getElementById('copySafePinBtn')?.addEventListener('click', () => selectedUser?.safePin ? window.copyText(selectedUser.safePin, 'Safe PIN') : window.showToast('Safe PIN not saved yet', 'err'));
+    document.getElementById('copyAllCredsBtn')?.addEventListener('click', () => {
+      if (!selectedUser) return;
+      const summary = `Username: ${selectedUser.username}\nEmail: ${selectedUser.email}\nBlog PIN: ${selectedUser.blogPin || 'Not saved'}\nSafe PIN: ${selectedUser.safePin || 'Not saved'}`;
+      window.copyText(summary, 'Credentials');
+    });
+    document.querySelectorAll('.quick-filter-pill').forEach((pill) => {
+      pill.addEventListener('click', () => {
+        const f = pill.getAttribute('data-filter') || 'all';
+        if (filterSelect) filterSelect.value = f;
+        renderTable();
+      });
+    });
+    document.getElementById('copyBlogHashBtn')?.addEventListener('click', () => selectedUser && window.copyText(selectedUser.blogPinHash, 'blogPinHash'));
+    document.getElementById('copySafeHashBtn')?.addEventListener('click', () => selectedUser && window.copyText(selectedUser.safePinHash, 'safePinHash'));
+
+    document.getElementById('verifyPinForm')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!selectedUser) return;
+      const pin = document.getElementById('verifyPinInput').value.trim();
+      const box = document.getElementById('verifyPinResult');
+      const res = await fetch(`/api/users/${selectedUser.id}/verify-pin`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin }),
+      });
+      const data = await res.json().catch(() => ({}));
+      box.style.display = 'block';
+      if (!res.ok) {
+        box.style.background = 'var(--rose-soft)';
+        box.style.color = 'var(--rose)';
+        box.textContent = data.error || 'Verification failed';
+        return;
+      }
+      if (data.matched === 'SAFE') {
+        box.style.background = 'var(--sky-soft)';
+        box.style.color = 'var(--sky)';
+      } else if (data.matched === 'BLOG') {
+        box.style.background = 'var(--amber-soft)';
+        box.style.color = 'var(--amber)';
+      } else {
+        box.style.background = 'var(--rose-soft)';
+        box.style.color = 'var(--rose)';
+      }
+      box.textContent = data.message;
+      if (data.matched === 'SAFE' || data.matched === 'BLOG') {
+        await reloadUsersFromApi();
+        if (selectedUser) {
+          document.getElementById('modalBlogPinVal').textContent = selectedUser.blogPin || 'Not saved';
+          document.getElementById('modalSafePinVal').textContent = selectedUser.safePin || 'Not saved';
+        }
+      }
+    });
+
+    document.getElementById('resetPinsForm')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!selectedUser) return;
+      const blogPin = document.getElementById('newBlogPinInput').value.trim();
+      const safePin = document.getElementById('newSafePinInput').value.trim();
+      const box = document.getElementById('resetPinsResult');
+      const payload = {};
+      if (blogPin) payload.blogPin = blogPin;
+      if (safePin) payload.safePin = safePin;
+
+      const res = await fetch(`/api/users/${selectedUser.id}/pins`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        window.showToast(data.error || 'Failed to update PINs', 'err');
+        return;
+      }
+      document.getElementById('modalBlogPinVal').textContent = data.blogPin || 'Not saved';
+      document.getElementById('modalSafePinVal').textContent = data.safePin || 'Not saved';
+      document.getElementById('modalBlogHash').textContent = data.blogPinHash;
+      document.getElementById('modalSafeHash').textContent = data.safePinHash;
+      box.style.display = 'block';
+      box.textContent =
+        data.message +
+        (data.assignedPins?.blogPin ? ` · Blog PIN: ${data.assignedPins.blogPin}` : '') +
+        (data.assignedPins?.safePin ? ` · Safe PIN: ${data.assignedPins.safePin}` : '');
+      window.showToast('PINs updated & saved to vault', 'ok');
+      await reloadUsersFromApi();
+    });
+
+    document.getElementById('toggleActiveBtn')?.addEventListener('click', async () => {
+      if (!selectedUser) return;
+      const res = await fetch(`/api/users/${selectedUser.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ isActive: !selectedUser.isActive }),
+      });
+      if (res.ok) {
+        window.showToast('Account status updated', 'ok');
+        await reloadUsersFromApi();
+        openUserModal(selectedUser);
+      } else {
+        window.showToast('Failed to update status', 'err');
+      }
+    });
+
+    document.getElementById('editUserForm')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!selectedUser) return;
+      const payload = {
+        username: document.getElementById('editUsernameInput').value.trim(),
+        displayName: document.getElementById('editDisplayNameInput').value.trim(),
+        bio: document.getElementById('editBioInput').value.trim(),
+        streakCount: Number(document.getElementById('editStreakInput').value || 0),
+      };
+      const res = await fetch(`/api/users/${selectedUser.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        window.showToast(data.error || 'Update failed', 'err');
+        return;
+      }
+      window.showToast('User profile updated', 'ok');
+      await reloadUsersFromApi();
+      openUserModal(selectedUser);
+    });
+
+    document.getElementById('deleteUserBtn')?.addEventListener('click', async () => {
+      if (!selectedUser) return;
+      const typed = document.getElementById('deleteConfirmInput').value.trim();
+      if (typed !== selectedUser.username) {
+        window.showToast('Type exact username to confirm deletion', 'err');
+        return;
+      }
+      const res = await fetch(`/api/users/${selectedUser.id}`, { method: 'DELETE' });
+      if (!res.ok) {
+        window.showToast('Delete failed', 'err');
+        return;
+      }
+      userModal?.classList.remove('open');
+      selectedUser = null;
+      window.showToast('User deleted permanently', 'ok');
+      await reloadUsersFromApi();
+    });
+
+    document.getElementById('openCreateUserBtn')?.addEventListener('click', () => {
+      document.getElementById('createUserResult').style.display = 'none';
+      createUserModal?.classList.add('open');
+    });
+    document.getElementById('closeCreateUserBtn')?.addEventListener('click', () => createUserModal?.classList.remove('open'));
+
+    document.getElementById('createUserForm')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const box = document.getElementById('createUserResult');
+      const payload = {
+        email: document.getElementById('createEmail').value.trim(),
+        username: document.getElementById('createUsername').value.trim(),
+        displayName: document.getElementById('createDisplayName').value.trim(),
+        blogPin: document.getElementById('createBlogPin').value.trim(),
+        safePin: document.getElementById('createSafePin').value.trim(),
+      };
+      const res = await fetch('/api/users', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      box.style.display = 'block';
+      if (!res.ok) {
+        box.style.background = 'var(--rose-soft)';
+        box.style.color = 'var(--rose)';
+        box.textContent = data.error || 'Failed to create user';
+        return;
+      }
+      box.style.background = 'var(--emerald-soft)';
+      box.style.color = 'var(--emerald)';
+      box.textContent = `Created @${data.user.username} · Blog PIN: ${data.assignedPins.blogPin} · Safe PIN: ${data.assignedPins.safePin}`;
+      document.getElementById('createUserForm').reset();
+      window.showToast('User created', 'ok');
+      await reloadUsersFromApi();
+    });
+
+    searchInput?.addEventListener('input', renderTable);
+    filterSelect?.addEventListener('change', renderTable);
+    sortSelect?.addEventListener('change', renderTable);
+
+    renderTable();
+  </script>
+</ConsoleLayout>

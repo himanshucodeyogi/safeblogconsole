@@ -1,0 +1,326 @@
+---
+import '../styles/console.css';
+
+interface Props {
+  title: string;
+  subtitle?: string;
+  activeNav: 'overview' | 'analytics' | 'servers' | 'users' | 'content' | 'audit';
+}
+
+const { title, subtitle = '', activeNav } = Astro.props;
+
+const navItems = [
+  { id: 'overview', href: '/', label: 'Overview', icon: 'grid' },
+  { id: 'analytics', href: '/analytics', label: 'Daily Active & Stats', icon: 'chart' },
+  { id: 'servers', href: '/servers', label: 'Servers Health', icon: 'server' },
+  { id: 'users', href: '/users', label: 'Users & Credentials', icon: 'users' },
+  { id: 'content', href: '/content', label: 'Blogs & Chats', icon: 'layers' },
+  { id: 'audit', href: '/audit', label: 'Audit & System', icon: 'shield' },
+] as const;
+---
+
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>{title} · SafeBlog Console</title>
+    <link rel="icon" type="image/png" href="/app-logo.png" />
+    <script is:inline>
+      (function () {
+        try {
+          const saved = localStorage.getItem('safeblog_console_theme');
+          if (saved === 'light' || saved === 'dark') {
+            document.documentElement.setAttribute('data-theme', saved);
+          }
+        } catch (_) {}
+      })();
+    </script>
+  </head>
+  <body>
+    <div class="shell">
+      <aside class="sidebar" id="consoleSidebar">
+        <a href="/" class="brand">
+          <div class="brand-mark">
+            <img src="/app-logo.png" alt="SafeBlog Logo" class="brand-logo-img" />
+          </div>
+          <div>
+            <div class="brand-title">SafeBlog Console</div>
+            <div class="brand-sub">Analytics &amp; Ops Control</div>
+          </div>
+        </a>
+
+        <button
+          type="button"
+          class="btn btn-sm"
+          id="openQuickSearchBtn"
+          style="justify-content:space-between;background:var(--bg-input);color:var(--text-muted);font-weight:500;"
+        >
+          <span>Quick Search...</span>
+          <span class="kbd">Ctrl K</span>
+        </button>
+
+        <div class="nav-group">
+          <div class="nav-label">Telemetry &amp; Ops</div>
+          {navItems.map((item) => (
+            <a
+              href={item.href}
+              class={`nav-link ${activeNav === item.id ? 'active' : ''}`}
+            >
+              {item.icon === 'grid' && (
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <rect x="3" y="3" width="7" height="7" rx="1.5" />
+                  <rect x="14" y="3" width="7" height="7" rx="1.5" />
+                  <rect x="3" y="14" width="7" height="7" rx="1.5" />
+                  <rect x="14" y="14" width="7" height="7" rx="1.5" />
+                </svg>
+              )}
+              {item.icon === 'chart' && (
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M3 3v18h18" />
+                  <path d="m7 14 4-4 4 3 5-6" />
+                </svg>
+              )}
+              {item.icon === 'server' && (
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <rect x="2" y="3" width="20" height="8" rx="2" />
+                  <rect x="2" y="13" width="20" height="8" rx="2" />
+                  <circle cx="6" cy="7" r="1" fill="currentColor" />
+                  <circle cx="6" cy="17" r="1" fill="currentColor" />
+                </svg>
+              )}
+              {item.icon === 'users' && (
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+                  <circle cx="9" cy="7" r="4" />
+                  <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+                  <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+                </svg>
+              )}
+              {item.icon === 'layers' && (
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="m12 2 9 4.5-9 4.5-9-4.5L12 2Z" />
+                  <path d="m3 12 9 4.5 9-4.5" />
+                  <path d="m3 17.5 9 4.5 9-4.5" />
+                </svg>
+              )}
+              {item.icon === 'shield' && (
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z" />
+                  <path d="m9 12 2 2 4-4" />
+                </svg>
+              )}
+              <span>{item.label}</span>
+            </a>
+          ))}
+        </div>
+
+        <div class="sidebar-footer">
+          <div style="display:flex;align-items:center;justify-content:space-between;padding:4px 6px;font-size:11px;color:var(--text-dim);">
+            <span>SafeBlog v2.0</span>
+            <span class="badge badge-emerald" style="padding:2px 7px;font-size:10px;">
+              <span class="dot dot-pulse"></span> Live
+            </span>
+          </div>
+          <button type="button" class="btn btn-sm" id="themeToggleBtn">
+            <span>Toggle Light / Dark</span>
+          </button>
+          <button type="button" class="btn btn-sm btn-danger" id="logoutBtn">
+            <span>Lock Console</span>
+          </button>
+        </div>
+      </aside>
+
+      <div class="main-area">
+        <header class="topbar">
+          <div class="topbar-left">
+            <button type="button" class="btn btn-sm mobile-menu-btn" id="mobileMenuBtn">
+              Menu
+            </button>
+            <img
+              src="/app-logo.png"
+              alt="SafeBlog"
+              style="width:28px;height:28px;border-radius:8px;border:1px solid rgba(245,158,11,0.35);object-fit:cover;flex-shrink:0;"
+            />
+            <div>
+              <h1 class="page-title">{title}</h1>
+              {subtitle && <div class="page-subtitle">{subtitle}</div>}
+            </div>
+          </div>
+          <div class="topbar-actions">
+            <slot name="actions" />
+            <a href="/api/export?type=analytics&format=csv" class="btn btn-sm">
+              Export CSV
+            </a>
+            <button type="button" class="btn btn-sm btn-sky" onclick="window.location.reload()">
+              Refresh
+            </button>
+          </div>
+        </header>
+
+        <main class="content">
+          <slot />
+        </main>
+      </div>
+    </div>
+
+    <!-- Global Quick Search Modal (Ctrl+K) -->
+    <div class="modal-backdrop" id="quickSearchModal">
+      <div class="modal" style="max-width:480px;">
+        <div class="modal-header" style="margin-bottom:10px;">
+          <h3 class="modal-title">Quick Jump &amp; User Search</h3>
+          <button type="button" class="btn btn-sm" id="closeQuickSearchBtn">Esc</button>
+        </div>
+        <form id="quickSearchForm" style="display:flex;gap:8px;margin-bottom:14px;">
+          <input
+            id="quickSearchInput"
+            class="input"
+            placeholder="Search @username or email and press Enter..."
+          />
+          <button type="submit" class="btn btn-primary">Find User</button>
+        </form>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <a href="/" class="btn btn-sm" style="justify-content:flex-start;">Overview Dashboard</a>
+          <a href="/analytics" class="btn btn-sm" style="justify-content:flex-start;">Daily Active &amp; Charts</a>
+          <a href="/servers" class="btn btn-sm" style="justify-content:flex-start;">Servers Health Pool</a>
+          <a href="/users" class="btn btn-sm" style="justify-content:flex-start;">Users &amp; Direct PINs</a>
+          <a href="/content" class="btn btn-sm" style="justify-content:flex-start;">Blogs &amp; Chats</a>
+          <a href="/audit" class="btn btn-sm" style="justify-content:flex-start;">Audit &amp; System</a>
+        </div>
+      </div>
+    </div>
+
+    <!-- Shared Floating Chart Tooltip -->
+    <div class="chart-tooltip" id="globalChartTooltip" aria-hidden="true"></div>
+
+    <div class="toast-stack" id="toastStack"></div>
+
+    <script is:inline>
+      window.showToast = function (msg, type) {
+        const stack = document.getElementById('toastStack');
+        if (!stack) return;
+        const el = document.createElement('div');
+        el.className = 'toast ' + (type === 'err' ? 'err' : 'ok');
+        el.textContent = msg;
+        stack.appendChild(el);
+        setTimeout(() => el.remove(), 3800);
+      };
+
+      window.copyText = async function (text, label) {
+        try {
+          await navigator.clipboard.writeText(text);
+          window.showToast((label || 'Value') + ' copied to clipboard', 'ok');
+        } catch (_) {
+          window.showToast('Copy failed', 'err');
+        }
+      };
+
+      window.chartTooltip = (function () {
+        const tip = document.getElementById('globalChartTooltip');
+        function show(clientX, clientY, title, badgeText, rows) {
+          if (!tip) return;
+          tip.replaceChildren();
+
+          const head = document.createElement('div');
+          head.className = 'chart-tooltip-title';
+          const tSpan = document.createElement('span');
+          tSpan.textContent = title;
+          head.appendChild(tSpan);
+          if (badgeText) {
+            const bSpan = document.createElement('span');
+            bSpan.className = 'mono';
+            bSpan.style.fontSize = '10px';
+            bSpan.style.color = 'var(--text-dim)';
+            bSpan.textContent = badgeText;
+            head.appendChild(bSpan);
+          }
+          tip.appendChild(head);
+
+          for (const r of rows) {
+            const row = document.createElement('div');
+            row.className = 'chart-tooltip-row';
+            const key = document.createElement('span');
+            key.className = 'chart-tooltip-key';
+            if (r.color) {
+              const dot = document.createElement('span');
+              dot.className = 'dot';
+              dot.style.color = r.color;
+              key.appendChild(dot);
+            }
+            key.appendChild(document.createTextNode(r.label));
+            const val = document.createElement('strong');
+            val.className = 'mono';
+            val.textContent = String(r.value);
+            row.appendChild(key);
+            row.appendChild(val);
+            tip.appendChild(row);
+          }
+
+          tip.classList.add('visible');
+          const rect = tip.getBoundingClientRect();
+          const pad = 14;
+          let left = clientX + pad;
+          let top = clientY - rect.height / 2;
+          if (left + rect.width > window.innerWidth - 12) {
+            left = clientX - rect.width - pad;
+          }
+          if (top < 10) top = 10;
+          if (top + rect.height > window.innerHeight - 10) {
+            top = window.innerHeight - rect.height - 10;
+          }
+          tip.style.left = left + 'px';
+          tip.style.top = top + 'px';
+        }
+
+        function hide() {
+          tip?.classList.remove('visible');
+        }
+
+        return { show, hide };
+      })();
+
+      document.getElementById('themeToggleBtn')?.addEventListener('click', () => {
+        const cur = document.documentElement.getAttribute('data-theme') || 'dark';
+        const next = cur === 'dark' ? 'light' : 'dark';
+        document.documentElement.setAttribute('data-theme', next);
+        try {
+          localStorage.setItem('safeblog_console_theme', next);
+        } catch (_) {}
+      });
+
+      document.getElementById('mobileMenuBtn')?.addEventListener('click', () => {
+        document.getElementById('consoleSidebar')?.classList.toggle('open');
+      });
+
+      document.getElementById('logoutBtn')?.addEventListener('click', async () => {
+        await fetch('/api/auth/logout', { method: 'POST' });
+        window.location.href = '/login';
+      });
+
+      const qsModal = document.getElementById('quickSearchModal');
+      const qsInput = document.getElementById('quickSearchInput');
+      function openQuickSearch() {
+        qsModal?.classList.add('open');
+        setTimeout(() => qsInput?.focus(), 40);
+      }
+      document.getElementById('openQuickSearchBtn')?.addEventListener('click', openQuickSearch);
+      document.getElementById('closeQuickSearchBtn')?.addEventListener('click', () => qsModal?.classList.remove('open'));
+      qsModal?.addEventListener('click', (e) => {
+        if (e.target === qsModal) qsModal.classList.remove('open');
+      });
+      document.getElementById('quickSearchForm')?.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const q = (qsInput?.value || '').trim();
+        window.location.href = q ? '/users?q=' + encodeURIComponent(q) : '/users';
+      });
+      document.addEventListener('keydown', (e) => {
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+          e.preventDefault();
+          openQuickSearch();
+        } else if (e.key === 'Escape') {
+          qsModal?.classList.remove('open');
+        }
+      });
+    </script>
+  </body>
+</html>
