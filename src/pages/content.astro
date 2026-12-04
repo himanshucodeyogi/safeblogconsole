@@ -5,15 +5,18 @@ import { connectDb, DecoyBlog, PrivateChat, Message } from '../lib/db';
 let dbError: string | null = null;
 let blogRows: Array<{
   id: string;
+  userId: string;
   title: string;
   snippet: string;
   mood: string;
   isPublic: boolean;
   isDraft: boolean;
   likesCount: number;
+  commentsCount: number;
   bookmarksCount: number;
   readTimeMinutes: number;
   authorUsername: string;
+  authorName: string;
   createdAt: string;
 }> = [];
 let chatRows: Array<{
@@ -34,7 +37,6 @@ try {
     DecoyBlog.find({})
       .populate('userId', 'username displayName')
       .sort({ createdAt: -1 })
-      .limit(100)
       .lean(),
     PrivateChat.find({})
       .populate('participants', 'username displayName')
@@ -47,18 +49,25 @@ try {
   const msgCountMap = new Map(msgCounts.map((r) => [String(r._id), Number(r.count || 0)]));
 
   blogRows = blogs.map((b) => {
-    const author = b.userId as unknown as { username?: string; displayName?: string } | null;
+    const author = b.userId as unknown as {
+      _id?: unknown;
+      username?: string;
+      displayName?: string;
+    } | null;
     return {
       id: b._id.toString(),
+      userId: author?._id ? String(author._id) : '',
       title: b.title,
       snippet: (b.content || '').slice(0, 140),
       mood: b.mood || 'Reflective',
       isPublic: Boolean(b.isPublic),
       isDraft: Boolean(b.isDraft),
       likesCount: b.likesCount || 0,
+      commentsCount: b.commentsCount || 0,
       bookmarksCount: Array.isArray(b.bookmarks) ? b.bookmarks.length : 0,
       readTimeMinutes: b.readTimeMinutes || 1,
       authorUsername: author?.username || 'unknown',
+      authorName: author?.displayName || author?.username || 'Unknown user',
       createdAt: b.createdAt ? new Date(b.createdAt).toISOString() : '',
     };
   });
@@ -88,11 +97,29 @@ try {
 } catch (err) {
   dbError = err instanceof Error ? err.message : 'Failed to load content';
 }
+
+const ownerCounts = new Map<string, { id: string; username: string; count: number }>();
+for (const blog of blogRows) {
+  const key = blog.userId || 'unknown';
+  const existing = ownerCounts.get(key);
+  if (existing) {
+    existing.count += 1;
+  } else {
+    ownerCounts.set(key, {
+      id: blog.userId,
+      username: blog.authorUsername,
+      count: 1,
+    });
+  }
+}
+const ownerOptions = Array.from(ownerCounts.values()).sort((a, b) =>
+  a.username.localeCompare(b.username)
+);
 ---
 
 <ConsoleLayout
   title="Blogs & Chats"
-  subtitle="Decoy blog entries moderation & private chat metadata monitor"
+  subtitle="Read every owner's public, private & draft blog entries, and monitor private chat metadata"
   activeNav="content"
 >
   {dbError && (
@@ -104,9 +131,25 @@ try {
     <div class="card-header">
       <div>
         <h2 class="card-title">Decoy Blog Entries ({blogRows.length})</h2>
-        <div class="card-desc">Public stories, private journal entries, and drafts</div>
+        <div class="card-desc">
+          All owners · public, private &amp; drafts · <span class="mono" id="blogVisibleCount">{blogRows.length}</span> showing
+        </div>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <input
+          id="blogSearchInput"
+          class="input"
+          style="width:210px;padding:6px 10px;font-size:12px;"
+          placeholder="Search title, author, snippet..."
+        />
+        <select id="blogOwnerFilter" class="select" style="width:auto;padding:6px 10px;font-size:12px;">
+          <option value="all">All Owners ({blogRows.length})</option>
+          {ownerOptions.map((owner) => (
+            <option value={owner.id || 'unknown'}>
+              @{owner.username} ({owner.count})
+            </option>
+          ))}
+        </select>
         <select id="blogVisFilter" class="select" style="width:auto;padding:6px 10px;font-size:12px;">
           <option value="all">All Visibility</option>
           <option value="public">Public Only</option>
@@ -127,12 +170,12 @@ try {
       </div>
     </div>
 
-    <div class="table-wrap" style="max-height:440px;overflow-y:auto;">
+    <div class="table-wrap" style="max-height:520px;overflow-y:auto;">
       <table>
         <thead>
           <tr>
             <th>Title &amp; Snippet</th>
-            <th>Author</th>
+            <th>Owner</th>
             <th>Mood</th>
             <th>Visibility</th>
             <th>Engagement</th>
@@ -144,14 +187,36 @@ try {
           {blogRows.map((b) => {
             const vis = b.isDraft ? 'draft' : b.isPublic ? 'public' : 'private';
             return (
-              <tr data-vis={vis} data-mood={b.mood} data-blog-id={b.id}>
+              <tr
+                data-vis={vis}
+                data-mood={b.mood}
+                data-owner={b.userId || 'unknown'}
+                data-author={b.authorUsername.toLowerCase()}
+                data-title={b.title.toLowerCase()}
+                data-snippet={b.snippet.toLowerCase()}
+                data-blog-id={b.id}
+              >
                 <td style="max-width:340px;">
                   <div style="font-weight:650;">{b.title}</div>
                   <div style="font-size:11px;color:var(--text-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
                     {b.snippet}
                   </div>
                 </td>
-                <td class="mono" style="color:var(--sky);">@{b.authorUsername}</td>
+                <td>
+                  {b.userId ? (
+                    <a
+                      href={`/content?userId=${encodeURIComponent(b.userId)}`}
+                      class="mono"
+                      style="color:var(--sky);"
+                      title={`Show every blog by @${b.authorUsername}`}
+                    >
+                      @{b.authorUsername}
+                    </a>
+                  ) : (
+                    <span class="mono" style="color:var(--text-dim);">@unknown</span>
+                  )}
+                  <div style="font-size:11px;color:var(--text-dim);">{b.authorName}</div>
+                </td>
                 <td><span class="badge badge-amber">{b.mood}</span></td>
                 <td>
                   <span class={`badge ${vis === 'public' ? 'badge-emerald' : vis === 'draft' ? 'badge-muted' : 'badge-violet'}`}>
@@ -159,20 +224,29 @@ try {
                   </span>
                 </td>
                 <td style="font-size:12px;color:var(--text-muted);">
-                  {b.likesCount} likes · {b.bookmarksCount} saved · {b.readTimeMinutes}m
+                  {b.likesCount} likes · {b.commentsCount} comments · {b.bookmarksCount} saved · {b.readTimeMinutes}m
                 </td>
                 <td class="mono" style="font-size:11px;color:var(--text-dim);">
                   {b.createdAt ? b.createdAt.slice(0, 10) : '—'}
                 </td>
                 <td>
-                  <button
-                    type="button"
-                    class="btn btn-sm btn-danger delete-blog-btn"
-                    data-id={b.id}
-                    data-title={b.title}
-                  >
-                    Delete
-                  </button>
+                  <div style="display:flex;gap:6px;">
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-sky view-blog-btn"
+                      data-id={b.id}
+                    >
+                      Read
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-danger delete-blog-btn"
+                      data-id={b.id}
+                      data-title={b.title}
+                    >
+                      Delete
+                    </button>
+                  </div>
                 </td>
               </tr>
             );
@@ -243,19 +317,48 @@ try {
   <script is:inline>
     const visFilter = document.getElementById('blogVisFilter');
     const moodFilter = document.getElementById('blogMoodFilter');
+    const ownerFilter = document.getElementById('blogOwnerFilter');
+    const searchFilter = document.getElementById('blogSearchInput');
+    const visibleCount = document.getElementById('blogVisibleCount');
+
+    const urlOwner = new URLSearchParams(window.location.search).get('userId') || '';
+    if (urlOwner && ownerFilter) {
+      const exists = Array.from(ownerFilter.options).some((o) => o.value === urlOwner);
+      ownerFilter.value = exists ? urlOwner : 'all';
+    }
 
     function applyBlogFilters() {
       const v = visFilter?.value || 'all';
       const m = moodFilter?.value || 'all';
+      const o = ownerFilter?.value || 'all';
+      const q = (searchFilter?.value || '').trim().toLowerCase();
+      let shown = 0;
+
       document.querySelectorAll('#blogsTableBody tr').forEach((tr) => {
         const okVis = v === 'all' || tr.getAttribute('data-vis') === v;
         const okMood = m === 'all' || tr.getAttribute('data-mood') === m;
-        tr.style.display = okVis && okMood ? '' : 'none';
+        const okOwner = o === 'all' || tr.getAttribute('data-owner') === o;
+        const okSearch =
+          !q ||
+          (tr.getAttribute('data-title') || '').includes(q) ||
+          (tr.getAttribute('data-snippet') || '').includes(q) ||
+          (tr.getAttribute('data-author') || '').includes(q);
+        const show = okVis && okMood && okOwner && okSearch;
+        tr.style.display = show ? '' : 'none';
+        if (show) shown += 1;
       });
+
+      if (visibleCount) visibleCount.textContent = String(shown);
     }
 
     visFilter?.addEventListener('change', applyBlogFilters);
     moodFilter?.addEventListener('change', applyBlogFilters);
+    ownerFilter?.addEventListener('change', applyBlogFilters);
+    searchFilter?.addEventListener('input', applyBlogFilters);
+
+    document.querySelectorAll('.view-blog-btn').forEach((btn) => {
+      btn.addEventListener('click', () => window.openBlogViewer(btn.getAttribute('data-id')));
+    });
 
     document.querySelectorAll('.delete-blog-btn').forEach((btn) => {
       btn.addEventListener('click', async () => {
@@ -265,6 +368,7 @@ try {
         const res = await fetch('/api/blogs/' + encodeURIComponent(id), { method: 'DELETE' });
         if (res.ok) {
           btn.closest('tr')?.remove();
+          applyBlogFilters();
           window.showToast('Blog entry deleted', 'ok');
         } else {
           window.showToast('Failed to delete blog', 'err');
@@ -285,5 +389,7 @@ try {
         }
       });
     });
+
+    applyBlogFilters();
   </script>
 </ConsoleLayout>

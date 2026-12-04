@@ -190,6 +190,30 @@ const navItems = [
       </div>
     </div>
 
+    <!-- Shared Blog Viewer Modal -->
+    <div class="modal-backdrop" id="blogViewerModal">
+      <div class="modal" style="max-width:820px;">
+        <div class="modal-header" style="align-items:flex-start;">
+          <div style="min-width:0;padding-right:12px;">
+            <h3 class="modal-title" id="blogViewerTitle">Blog Entry</h3>
+            <div class="mono" id="blogViewerAuthor" style="font-size:12px;color:var(--text-dim);margin-top:4px;"></div>
+          </div>
+          <button type="button" class="btn btn-sm" id="closeBlogViewerBtn">Close</button>
+        </div>
+        <div id="blogViewerBadges" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px;"></div>
+        <div
+          id="blogViewerMeta"
+          style="display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--text-muted);padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--bg-input);margin-bottom:14px;"
+        ></div>
+        <div id="blogViewerBody" class="blog-content"></div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px;">
+          <a id="blogViewerOwnerLink" class="btn btn-sm btn-sky" href="/content" style="display:none;">
+            All blogs by this owner
+          </a>
+        </div>
+      </div>
+    </div>
+
     <!-- Shared Floating Chart Tooltip -->
     <div class="chart-tooltip" id="globalChartTooltip" aria-hidden="true"></div>
 
@@ -278,6 +302,119 @@ const navItems = [
 
         return { show, hide };
       })();
+
+      // Shared full-blog viewer (works for public, private and draft entries)
+      const blogViewerModal = document.getElementById('blogViewerModal');
+      const blogViewerBody = document.getElementById('blogViewerBody');
+      const blogViewerBadges = document.getElementById('blogViewerBadges');
+      const blogViewerMeta = document.getElementById('blogViewerMeta');
+      const blogViewerTitle = document.getElementById('blogViewerTitle');
+      const blogViewerAuthor = document.getElementById('blogViewerAuthor');
+      const blogViewerOwnerLink = document.getElementById('blogViewerOwnerLink');
+
+      function blogViewerBadge(text, tone) {
+        const badge = document.createElement('span');
+        badge.className = 'badge ' + tone;
+        badge.textContent = text;
+        return badge;
+      }
+
+      function blogViewerMetaItem(label, value) {
+        const item = document.createElement('span');
+        const key = document.createElement('span');
+        key.style.color = 'var(--text-dim)';
+        key.textContent = label + ': ';
+        const val = document.createElement('strong');
+        val.textContent = value;
+        item.appendChild(key);
+        item.appendChild(val);
+        return item;
+      }
+
+      function formatBlogDate(iso) {
+        if (!iso) return '—';
+        const d = new Date(iso);
+        if (Number.isNaN(d.getTime())) return '—';
+        return d.toLocaleString();
+      }
+
+      window.openBlogViewer = async function (blogId) {
+        if (!blogViewerModal) return;
+
+        blogViewerModal.classList.add('open');
+        blogViewerTitle.textContent = 'Loading blog...';
+        blogViewerAuthor.textContent = '';
+        blogViewerBadges.replaceChildren();
+        blogViewerMeta.replaceChildren();
+        blogViewerBody.style.color = '';
+        blogViewerBody.textContent = 'Loading...';
+        blogViewerOwnerLink.style.display = 'none';
+
+        try {
+          const res = await fetch('/api/blogs/' + encodeURIComponent(blogId));
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || !data.blog) {
+            throw new Error(data.error || 'Failed to load blog');
+          }
+
+          const blog = data.blog;
+          const visibility = blog.isDraft ? 'DRAFT' : blog.isPublic ? 'PUBLIC' : 'PRIVATE';
+          const visibilityTone = blog.isDraft
+            ? 'badge-muted'
+            : blog.isPublic
+              ? 'badge-emerald'
+              : 'badge-violet';
+
+          blogViewerTitle.textContent = blog.title || 'Untitled blog';
+          blogViewerAuthor.textContent =
+            '@' + (blog.authorUsername || 'unknown') +
+            (blog.authorName && blog.authorName !== blog.authorUsername ? ' · ' + blog.authorName : '');
+
+          blogViewerBadges.appendChild(blogViewerBadge(visibility, visibilityTone));
+          blogViewerBadges.appendChild(blogViewerBadge(blog.mood || 'Reflective', 'badge-amber'));
+          blogViewerBadges.appendChild(
+            blogViewerBadge((blog.readTimeMinutes || 1) + ' min read', 'badge-muted')
+          );
+          for (const tag of blog.tags || []) {
+            blogViewerBadges.appendChild(blogViewerBadge('#' + tag, 'badge-muted'));
+          }
+
+          blogViewerMeta.replaceChildren(
+            blogViewerMetaItem('Created', formatBlogDate(blog.createdAt)),
+            blogViewerMetaItem('Updated', formatBlogDate(blog.updatedAt)),
+            blogViewerMetaItem('Likes', String(blog.likesCount || 0)),
+            blogViewerMetaItem('Comments', String(blog.commentsCount || 0)),
+            blogViewerMetaItem('Bookmarks', String(blog.bookmarksCount || 0))
+          );
+
+          blogViewerBody.textContent = blog.content || '(This entry has no content)';
+
+          if (blog.userId) {
+            blogViewerOwnerLink.href = '/content?userId=' + encodeURIComponent(blog.userId);
+            blogViewerOwnerLink.style.display = '';
+          }
+        } catch (err) {
+          blogViewerTitle.textContent = 'Unable to load blog';
+          blogViewerAuthor.textContent = '';
+          blogViewerBody.style.color = 'var(--rose)';
+          blogViewerBody.textContent = err instanceof Error ? err.message : 'Failed to load blog';
+          return;
+        }
+
+        blogViewerBody.style.color = '';
+      };
+
+      document.getElementById('closeBlogViewerBtn')?.addEventListener('click', () => {
+        blogViewerModal?.classList.remove('open');
+      });
+      blogViewerModal?.addEventListener('click', (e) => {
+        if (e.target === blogViewerModal) blogViewerModal.classList.remove('open');
+      });
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && blogViewerModal?.classList.contains('open')) {
+          blogViewerModal.classList.remove('open');
+        }
+      });
 
       document.getElementById('themeToggleBtn')?.addEventListener('click', () => {
         const cur = document.documentElement.getAttribute('data-theme') || 'dark';

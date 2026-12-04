@@ -587,6 +587,20 @@ tbody tr:hover {
   font-weight: 700;
 }
 
+.blog-content {
+  min-height: 120px;
+  max-height: 52vh;
+  overflow-y: auto;
+  padding: 16px 18px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-input);
+  font-size: 14px;
+  line-height: 1.75;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .form-grid {
   display: flex;
   flex-direction: column;

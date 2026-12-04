@@ -333,6 +333,26 @@ const googleCount = initialUsers.filter((u) => Boolean(u.googleId)).length;
           <button type="submit" class="btn">Update Profile</button>
         </form>
 
+        <!-- Owner Blogs -->
+        <div style="padding:14px;border-radius:12px;background:var(--bg-input);border:1px solid var(--border);display:flex;flex-direction:column;gap:10px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <div>
+              <strong style="font-size:13px;">Blogs by this Owner</strong>
+              <div style="font-size:11px;color:var(--text-dim);">
+                All entries — public, private &amp; drafts
+              </div>
+            </div>
+            <a id="modalAllBlogsLink" href="/content" class="btn btn-sm btn-sky">Open in Blogs Console</a>
+          </div>
+          <div id="modalBlogsSummary" class="mono" style="font-size:11px;color:var(--text-dim);"></div>
+          <div
+            id="modalBlogsList"
+            style="display:flex;flex-direction:column;gap:6px;max-height:230px;overflow-y:auto;"
+          >
+            <div style="font-size:12px;color:var(--text-dim);">Open a user to load their blogs.</div>
+          </div>
+        </div>
+
         <!-- Danger Zone -->
         <div style="padding:14px;border-radius:12px;border:1px solid rgba(244,63,94,0.35);background:var(--rose-soft);display:flex;flex-direction:column;gap:8px;">
           <strong style="font-size:13px;color:var(--rose);">Danger Zone · Delete User</strong>
@@ -587,12 +607,118 @@ const googleCount = initialUsers.filter((u) => Boolean(u.googleId)).length;
 
         // Actions
         const tdActions = el('td');
+        const actionWrap = el('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;' });
         const manageBtn = el('button', { type: 'button', class: 'btn btn-sm btn-sky' }, 'Manage / PINs');
         manageBtn.addEventListener('click', () => openUserModal(u));
-        tdActions.appendChild(manageBtn);
+        const blogsBtn = el('button', { type: 'button', class: 'btn btn-sm' }, 'Blogs');
+        blogsBtn.addEventListener('click', () => {
+          openUserModal(u);
+          setTimeout(() => {
+            document.getElementById('modalBlogsList')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          }, 300);
+        });
+        actionWrap.appendChild(manageBtn);
+        actionWrap.appendChild(blogsBtn);
+        tdActions.appendChild(actionWrap);
         tr.appendChild(tdActions);
 
         tbody.appendChild(tr);
+      }
+    }
+
+    async function loadUserBlogs(u) {
+      const list = document.getElementById('modalBlogsList');
+      const summary = document.getElementById('modalBlogsSummary');
+      const allBlogsLink = document.getElementById('modalAllBlogsLink');
+      if (!list || !summary) return;
+
+      const targetId = u.id;
+      list.replaceChildren(el('div', { style: 'font-size:12px;color:var(--text-dim);' }, 'Loading blogs...'));
+      summary.textContent = '';
+      if (allBlogsLink) allBlogsLink.href = '/content?userId=' + encodeURIComponent(targetId);
+
+      try {
+        const res = await fetch('/api/blogs?userId=' + encodeURIComponent(targetId));
+        const data = await res.json().catch(() => ({}));
+        if (selectedUser?.id !== targetId) return;
+        if (!res.ok) throw new Error(data.error || 'Failed to load blogs');
+
+        const blogs = data.blogs || [];
+        const counts = data.counts || {};
+        summary.textContent =
+          `${blogs.length} total · ${counts.public || 0} public · ${counts.private || 0} private · ${counts.draft || 0} draft`;
+
+        list.replaceChildren();
+        if (blogs.length === 0) {
+          list.appendChild(
+            el('div', { style: 'font-size:12px;color:var(--text-dim);' }, 'No blogs found for this user.')
+          );
+          return;
+        }
+
+        for (const b of blogs) {
+          const vis = b.isDraft ? 'DRAFT' : b.isPublic ? 'PUBLIC' : 'PRIVATE';
+          const visTone = b.isDraft ? 'badge-muted' : b.isPublic ? 'badge-emerald' : 'badge-violet';
+
+          const row = el('div', {
+            style:
+              'display:flex;gap:8px;align-items:center;justify-content:space-between;padding:7px 9px;border:1px solid var(--border);border-radius:8px;background:var(--bg-card);',
+          });
+          const left = el('div', { style: 'min-width:0;' });
+          left.appendChild(
+            el(
+              'div',
+              {
+                style:
+                  'font-weight:600;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;',
+              },
+              b.title
+            )
+          );
+
+          const meta = el('div', {
+            style: 'display:flex;gap:6px;align-items:center;margin-top:3px;flex-wrap:wrap;',
+          });
+          meta.appendChild(
+            el('span', { class: 'badge ' + visTone, style: 'font-size:10px;padding:1px 7px;' }, vis)
+          );
+          meta.appendChild(el('span', { class: 'badge badge-amber', style: 'font-size:10px;padding:1px 7px;' }, b.mood));
+          meta.appendChild(
+            el(
+              'span',
+              { class: 'mono', style: 'font-size:10px;color:var(--text-dim);' },
+              b.createdAt ? b.createdAt.slice(0, 10) : '—'
+            )
+          );
+          meta.appendChild(
+            el(
+              'span',
+              { style: 'font-size:10px;color:var(--text-dim);' },
+              `${b.likesCount || 0} likes · ${b.commentsCount || 0} comments`
+            )
+          );
+          left.appendChild(meta);
+
+          const readBtn = el(
+            'button',
+            { type: 'button', class: 'btn btn-sm', style: 'padding:3px 8px;font-size:11px;flex-shrink:0;' },
+            'Read'
+          );
+          readBtn.addEventListener('click', () => window.openBlogViewer(b.id));
+
+          row.appendChild(left);
+          row.appendChild(readBtn);
+          list.appendChild(row);
+        }
+      } catch (err) {
+        if (selectedUser?.id !== targetId) return;
+        list.replaceChildren(
+          el(
+            'div',
+            { style: 'font-size:12px;color:var(--rose);' },
+            err instanceof Error ? err.message : 'Failed to load blogs'
+          )
+        );
       }
     }
 
@@ -627,6 +753,7 @@ const googleCount = initialUsers.filter((u) => Boolean(u.googleId)).length;
       document.getElementById('deleteConfirmInput').value = '';
 
       userModal?.classList.add('open');
+      loadUserBlogs(u);
     }
 
     async function reloadUsersFromApi() {
