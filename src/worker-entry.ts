@@ -26,7 +26,10 @@ export class SafeBlogConsoleDO extends DurableObject<ConsoleEnv> {
   }
 }
 
-const DO_INSTANCE_NAME = 'safeblog-console-v2';
+// Bump this name after every deployment that changes routes/server code.
+// Cloudflare keeps an existing DO instance pinned to the version it was first
+// created with, so the same name would keep serving the previous build.
+const DO_INSTANCE_NAME = 'safeblog-console-v3';
 
 export default {
   async fetch(request: Request, env: ConsoleEnv, ctx: ExecutionContext): Promise<Response> {
