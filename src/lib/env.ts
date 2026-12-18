@@ -105,6 +105,7 @@ export function getEnvDiagnostics() {
     ),
     giphyConfigured: Boolean(readVar('GIPHY_API_KEY')),
     consolePasswordConfigured: !isDefault,
+    consolePinKeyConfigured: Boolean(getConsolePinKey()),
     backendNodesEnvCount: getBackendNodesEnv()
       .split(',')
       .map((s) => s.trim())
